@@ -589,22 +589,38 @@ for (const [reason, expect] of [
  * file: the picture is inside each .dd2vtt as base64. Pulling it out is
  * what saves a second export, so the whole path is driven here --
  * base64 to a File, to an asset upload with the file's own resolution. */
-const extractBtn = await waitFor("the artwork button",
-  () => [...importBody().querySelectorAll("button")]
-    .find((b) => /^Add \d+ floor image/.test(b.textContent)));
-check("an artwork button appears once there is artwork to pull out",
-      /Add 1 floor image/.test(extractBtn.textContent), extractBtn.textContent);
+const importButtons = () => [...importBody().querySelectorAll("button")];
+const extractBtn = await waitFor("the extract button",
+  () => importButtons().find((b) => /^1\. Extract /.test(b.textContent)));
+check("extracting and placing are separate steps",
+      /Extract 1 to library/.test(extractBtn.textContent)
+      && importButtons().some((b) => /^2\. Place from library/.test(b.textContent)),
+      importButtons().map((b) => b.textContent).join(" | "));
 
-/* What the GM will pick out of Owlbear's library once it opens. The name
- * is what ties each image back to its floor. */
+/* Uploading and picking are deliberately not chained: uploadImages
+ * resolves when the host has accepted the request, not when the images
+ * are in the library and findable, and the host may put its own confirm
+ * window up. Opening the picker in the same breath landed it on top of
+ * that, with nothing yet to pick. */
+extractBtn.click();
+await waitFor("the artwork to be uploaded", () => spy.uploads.length > 0);
+check("extracting does not open the picker",
+      spy.pickerCalls.length === 0, JSON.stringify(spy.pickerCalls));
+await waitFor("the upload to report back",
+  () => /Sent 1 image/.test($("#status").textContent));
+check("and it says where the images went, by name",
+      /Tavern - Ground floor/.test($("#status").textContent),
+      $("#status").textContent);
+
+/* What the GM picks once the library window is open. The name is what
+ * ties each image back to its floor. */
 mock.queuePickedImages([{
   name: "Tavern - Ground floor",
   image: { url: "https://example/ground.png", mime: "image/png",
            width: 2560, height: 2560 },
   grid: { offset: { x: 0, y: 0 }, dpi: 256 },
 }]);
-extractBtn.click();
-await waitFor("the artwork to be uploaded", () => spy.uploads.length > 0);
+importButtons().find((b) => /^2\. Place from library/.test(b.textContent)).click();
 check("the floor image is extracted and uploaded as a map asset",
       spy.uploads[0].typeHint === "MAP", JSON.stringify(spy.uploads[0]));
 check("it is named after its floor, so it can be matched back later",
@@ -619,9 +635,9 @@ check("and the base64 really decoded to image bytes",
  * a usable url, which uploadImages cannot, so the image can be placed and
  * bound without the GM dragging or aligning anything. */
 await waitFor("the picker to be opened", () => spy.pickerCalls.length > 0);
-check("the picker is opened filtered to this map's images",
+check("the picker asks for maps, and does not pre-filter the list",
       spy.pickerCalls[0].multiple === true
-      && spy.pickerCalls[0].defaultSearch === "Tavern"
+      && spy.pickerCalls[0].defaultSearch === undefined
       && spy.pickerCalls[0].typeHint === "MAP",
       JSON.stringify(spy.pickerCalls[0]));
 

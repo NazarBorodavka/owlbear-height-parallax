@@ -188,16 +188,33 @@ what a previous import created and leaves walls you drew by hand alone.
 
 ### Making the artwork swap with the floor
 
-8. Press **Add N floor image(s)**. Each floor's picture comes out of its
-   `.dd2vtt`, is uploaded at the resolution the file declares, and
-   Owlbear's image picker opens filtered to them.
-9. Select them all in that picker. They are placed at the same corner as
-   the walls and bound to their layers automatically.
+Each floor's picture is inside its own `.dd2vtt`. Two steps, deliberately
+separate:
+
+8. **1. Extract N to library** — pulls the pictures out and sends them to
+   your Owlbear image library, under **Maps**, named after their floors.
+   If Owlbear asks you to confirm the upload, do that before step 9.
+9. **2. Place from library** — opens Owlbear's image picker. Whatever you
+   choose is placed at the same corner as the walls *and bound to its
+   floor*.
 
 After that, toggling a layer in the strip swaps the picture. Exactly one
-floor's artwork is ever visible, and nothing else has to be touched. (You
-can also bind by hand: select an image and use the *"Belongs to a floor"*
-buttons in **Set a height**.)
+floor's artwork is ever visible.
+
+**What "binding" means.** Binding is what ties an image to a floor. A
+bound image disappears when its floor is switched off, and when a higher
+floor is shown; an unbound image just sits there and never hides. Step 9
+binds automatically. The **Match images to floors** button is only for
+images *you* placed yourself — it finds scene items named after the
+imported floors and binds them in one go. You can also bind one at a
+time: select an image and use the *"Belongs to a floor"* buttons in **Set
+a height**.
+
+**If the images are not in the picker**, the upload has not landed yet —
+check for a confirmation window from Owlbear, then press *Place from
+library* again. **Download images instead** always works: it saves the
+pictures as files, and you drag them in and press *Match images to
+floors*.
 
 You do not need a map on the scene first — with no map, everything is
 placed from the scene's top-left corner and the artwork lands on it.

@@ -598,31 +598,50 @@ function renderArtwork(body) {
   wrap.style.margin = "10px 0 0";
   const h = document.createElement("p");
   h.className = "note";
-  h.textContent = "Each floor's picture is inside its own .dd2vtt - there is "
-    + "no separate image to export. This uploads them, then opens Owlbear's "
-    + "image picker once so they can be placed and bound automatically; "
-    + "after that the artwork follows the layer toggles.";
+  h.innerHTML = "Each floor's picture is inside its own <code>.dd2vtt</code>"
+    + " - there is no separate image to export. Extract them, then place "
+    + "them: placing also binds each one to its floor, so toggling a layer "
+    + "swaps the artwork. <b>Binding</b> is what ties an image to a floor; "
+    + "an unbound image just sits there and never hides.";
   wrap.append(h);
 
-  const row = document.createElement("div");
-  row.className = "row";
-  if (extractable.length) {
+  const button = (label, title, fn) => {
     const b = document.createElement("button");
-    b.textContent = `Add ${extractable.length} floor image(s)`;
-    b.title = "Pull each floor's picture out of its file, upload it, then "
-      + "place and bind it for you.";
-    b.addEventListener("click", () => void extractArtwork());
-    row.append(b);
+    b.textContent = label;
+    b.title = title;
+    b.addEventListener("click", () => void fn());
+    return b;
+  };
+
+  if (extractable.length) {
+    const r1 = document.createElement("div");
+    r1.className = "row";
+    r1.append(
+      button(`1. Extract ${extractable.length} to library`,
+        "Pull each floor's picture out of its .dd2vtt and send it to your "
+        + "Owlbear image library, under Maps.", uploadArtwork),
+      button("2. Place from library",
+        "Opens Owlbear's image picker. Whatever you choose is placed at the "
+        + "same corner as the walls and bound to its floor.",
+        placeArtworkFromLibrary));
+    wrap.append(r1);
+    const r2 = document.createElement("div");
+    r2.className = "row";
+    r2.append(button("Download images instead",
+      "Save the floor pictures as files and drag them in yourself. Use this "
+      + "if the library route does not work.", downloadArtwork));
+    wrap.append(r2);
   }
   if (named.length) {
-    const b = document.createElement("button");
-    b.textContent = "Bind floor artwork";
-    b.title = `Match scene items named ${named.map((l) => l.artworkName)
-      .join(", ")} to their layers.`;
-    b.addEventListener("click", () => void bindArtwork());
-    row.append(b);
+    const r3 = document.createElement("div");
+    r3.className = "row";
+    r3.append(button("Match images to floors",
+      `Looks for items on the scene named ${named.map((l) => l.artworkName)
+        .join(", ")} and binds each to its layer, so the artwork swaps when `
+      + `you toggle that floor. Only needed for images you placed yourself.`,
+      bindArtwork));
+    wrap.append(r3);
   }
-  wrap.append(row);
   body.append(wrap);
 }
 
@@ -746,19 +765,32 @@ function floorImageFile(f) {
  * upload, pick, place, bind. The GM never drags a file or lines anything
  * up by hand.
  */
-async function extractArtwork() {
-  const withArt = importedFloors.filter((f) => f.doc.image);
-  if (!withArt.length) { setStatus("These files contain no artwork.", "warn"); return; }
+const artworkFloors = () => importedFloors.filter((f) => f.doc && f.doc.image);
 
+function artworkFiles() {
+  return artworkFloors().map(floorImageFile);
+}
+
+/* Step one: get the pictures into Owlbear's image library.
+ *
+ * Deliberately NOT chained straight into the picker. uploadImages
+ * resolves as soon as the host has accepted the request, which is not
+ * the same as the images being in the library and findable -- and the
+ * host may put its own window up to confirm the upload. Opening the
+ * picker in the same breath lands it on top of that, and the images are
+ * not there yet to be picked, which is exactly what happened.
+ */
+async function uploadArtwork() {
+  const withArt = artworkFloors();
+  if (!withArt.length) { setStatus("These files contain no artwork.", "warn"); return; }
   let files;
   try {
-    files = withArt.map(floorImageFile);
+    files = artworkFiles();
   } catch (e) {
     setStatus(`Could not read the artwork: ${describeError(e)}`, "bad");
     recordError(e);
     return;
   }
-
   setStatus(`Uploading ${files.length} floor image(s)...`);
   try {
     await step("adding the artwork to your image library", () =>
@@ -770,41 +802,59 @@ async function extractArtwork() {
           // default but is not guaranteed to.
           .dpi(f.pixelsPerGrid || 150)
           .build()), "MAP"));
+    setStatus(`Sent ${files.length} image(s) to your image library, under `
+      + `Maps: ${withArt.map(artworkNameFor).join(", ")}. If Owlbear asks you `
+      + `to confirm the upload, do that first - then press "Place from `
+      + `library".`);
   } catch (e) {
-    // Hand the files over directly rather than leaving the GM with
-    // nothing to show for it.
-    for (const file of files) {
-      const url = URL.createObjectURL(file);
-      const a = document.createElement("a");
-      a.href = url; a.download = file.name;
-      document.body.append(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
-    }
-    setStatus(`Could not reach your image library - the ${files.length} floor `
-      + `image(s) were downloaded instead. Drag them in, then press `
-      + `"Bind floor artwork". (${describeError(e)})`, "warn");
-    recordError(e);
-    return;
+    setStatus(`Could not reach your image library - ${describeError(e)}. Use `
+      + `"Download images" instead and drag them in.`, "bad");
+    recordError(e.cause !== undefined ? e.cause : e);
   }
+}
 
-  setStatus(`Uploaded. Now pick those ${files.length} image(s) in the window `
-    + `Owlbear is opening, and they will be placed and bound for you.`);
+/* Step two, separately, once the images really are there. */
+async function placeArtworkFromLibrary() {
+  setStatus("Pick this map's floor images in the window Owlbear is opening.");
   let picked = [];
   try {
-    picked = await OBR.assets.downloadImages(true, withArt[0].base, "MAP") || [];
+    // No search term: a filter that hides the images you are looking for
+    // is worse than scrolling, and the names are distinctive enough.
+    picked = await OBR.assets.downloadImages(true, undefined, "MAP") || [];
   } catch (e) {
-    setStatus(`The images are in your library, but the picker could not be `
-      + `opened (${describeError(e)}). Drag them in and press "Bind floor `
-      + `artwork".`, "warn");
-    recordError(e);
+    setStatus(`The picker could not be opened - ${describeError(e)}`, "bad");
+    recordError(e.cause !== undefined ? e.cause : e);
     return;
   }
   if (!picked.length) {
-    setStatus(`Nothing picked. The images are in your library - press "Add `
-      + `floor artwork" again, or drag them in and bind them yourself.`, "warn");
+    setStatus("Nothing picked. If the floor images are not in the list yet, "
+      + "press \"Extract to library\" again, or use \"Download images\" and "
+      + "drag them in.", "warn");
     return;
   }
   await placePickedArtwork(picked);
+}
+
+/* The always-works path: hand the files over and let Owlbear import them
+ * the way any other image gets imported. */
+function downloadArtwork() {
+  let files;
+  try {
+    files = artworkFiles();
+  } catch (e) {
+    setStatus(`Could not read the artwork: ${describeError(e)}`, "bad");
+    return;
+  }
+  for (const file of files) {
+    const url = URL.createObjectURL(file);
+    const a = document.createElement("a");
+    a.href = url; a.download = file.name;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  setStatus(`Saved ${files.length} floor image(s). Drag them into Owlbear, `
+    + `line the ground floor up with the walls, then press "Match images to `
+    + `floors".`);
 }
 
 async function placePickedArtwork(picked) {
