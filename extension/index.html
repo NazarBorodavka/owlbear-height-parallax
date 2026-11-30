@@ -49,6 +49,27 @@
 </main>
 
 <footer><p id="status" class="status">Connecting to Owlbear...</p></footer>
-<script type="module" src="main.js"></script>
+<script type="module">
+  /* Cache-busted at RUNTIME, not at build time, and this is the one
+   * place that has to be.
+   *
+   * Every other local reference carries a content hash, which works
+   * because main.js is always current. index.html cannot use the same
+   * trick: it is reached through the manifest's popover URL, which has
+   * no query on it, so the browser caches this file for the ten minutes
+   * GitHub Pages asks for. A stale copy would then request
+   * main.js?v=<old hash> -- a URL the browser already has cached -- and
+   * the whole stamping scheme would quietly achieve nothing. It did.
+   *
+   * So this file never names a version. It asks for a URL no cache can
+   * have seen, which costs one uncached fetch of a small file per panel
+   * open; everything main.js imports is content-hashed and still cached
+   * normally. */
+  import(`./main.js?v=${Date.now()}`).catch((e) => {
+    document.getElementById("status").textContent =
+      `Height Layers could not load: ${e && e.message ? e.message : e}`;
+    document.getElementById("status").className = "status bad";
+  });
+</script>
 </body>
 </html>

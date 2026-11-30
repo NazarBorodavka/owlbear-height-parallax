@@ -46,8 +46,11 @@ bash tools/test.sh               # pure logic: the formulas, the save format,
 bash tests/run-panel-smoke.sh    # the real panel against a mock SDK, in headless Chrome
 ```
 
-It also builds the deployable copy and checks that every local reference
-carries a content hash. That stamping is why a pushed fix is a fix you
+It also builds the deployable copy and checks the caching scheme: every
+local reference carries a content hash, *except* `index.html`, which must
+not — it is fetched through the manifest's popover URL, which has no
+query, so the browser caches it and a stale copy would hand out stale
+stamps for everything else. It busts `main.js` at runtime instead. That stamping is why a pushed fix is a fix you
 are actually running: GitHub Pages serves with `cache-control:
 max-age=600`, and a browser will happily keep executing a ten-minute-old
 `main.js` inside Owlbear's extension iframe — a hard reload of the

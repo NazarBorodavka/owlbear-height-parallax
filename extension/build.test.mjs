@@ -35,8 +35,16 @@ test("every local reference carries the build id", () => {
   const id = idOf(out);
   assert.match(id, /^[0-9a-f]{8}$/, `build id was ${id}`);
 
-  assert.match(read(out, "index.html"), new RegExp(`src="main\\.js\\?v=${id}"`));
-  assert.match(read(out, "index.html"), new RegExp(`href="style\\.css\\?v=${id}"`));
+  /* index.html deliberately carries NO stamp. It is fetched through the
+   * manifest's popover URL, which has no query, so the browser caches it
+   * for as long as Pages asks -- and a stale copy would then request the
+   * old stamped main.js, which it also has cached. That is how the first
+   * version of this quietly achieved nothing. It busts main.js at
+   * runtime instead, and main.js re-points the stylesheet. */
+  assert.doesNotMatch(read(out, "index.html"), /src="main\.js\?v=/);
+  assert.doesNotMatch(read(out, "index.html"), /href="style\.css\?v=/);
+  assert.match(read(out, "index.html"), /import\(`\.\/main\.js\?v=\$\{Date\.now\(\)\}`\)/,
+               "index.html must cache-bust main.js at runtime");
   for (const dep of ["config.mjs", "visibility.mjs", "uvtt.mjs"]) {
     assert.match(read(out, "main.js"),
       new RegExp(`from "\\./${dep.replace(".", "\\.")}\\?v=${id}"`), dep);

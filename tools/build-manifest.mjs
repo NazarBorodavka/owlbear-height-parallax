@@ -91,9 +91,13 @@ function stamp(dir, id) {
     const file = join(dir, name);
     let text = readFileSync(file, "utf8");
     text = text
-      // <script src="main.js">, <link href="style.css">
+      /* Script and stylesheet references inside HTML -- but NOT in
+       * index.html, which is cached under a URL with no query and would
+       * then hand out stale stamps. Its bootstrap busts main.js at
+       * runtime and main.js re-points the stylesheet; see both. */
       .replace(/\b(src|href)="(?!https?:|\/\/|#)([^"?#]+\.(?:js|mjs|css|svg))"/g,
-               (_, attr, ref) => `${attr}="${ref}?v=${id}"`)
+               (_, attr, ref) =>
+                 name === "index.html" ? `${attr}="${ref}"` : `${attr}="${ref}?v=${id}"`)
       // import ... from "./config.mjs"
       .replace(/from\s+"(\.\/[^"?]+\.m?js)"/g,
                (_, ref) => `from "${ref}?v=${id}"`)
