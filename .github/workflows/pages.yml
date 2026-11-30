@@ -36,7 +36,11 @@ jobs:
       # The pure logic: the parallax formulas, the save format, the
       # visibility rule and the Dungeon Alchemist import. The panel smoke
       # test needs a browser and is not run here.
-      - run: node --test lib/ extension/
+      #
+      # Via the script rather than inline, so this and the command in the
+      # README cannot drift apart -- which is what broke the first run of
+      # this workflow.
+      - run: bash tools/test.sh
 
   deploy:
     needs: test

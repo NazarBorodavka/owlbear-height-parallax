@@ -41,9 +41,19 @@ how to run them.
 ## Running the tests
 
 ```sh
-node --test lib/ extension/      # pure logic: the formulas and the save format
+bash tools/test.sh               # pure logic: the formulas, the save format,
+                                 # the visibility rule, the DA import
 bash tests/run-panel-smoke.sh    # the real panel against a mock SDK, in headless Chrome
 ```
+
+`tools/test.sh` is what CI runs too, so the two cannot drift. It passes
+globs rather than directories: `node --test lib/ extension/` works on
+recent Node and fails on Node 22, which treats the directory as a module
+to execute.
+
+The project targets **Node 22 and above**. If you have a newer Node
+locally, that is fine — but it is worth knowing that the test runner's
+handling of directory arguments is one of the things that changed.
 
 The smoke test loads `extension/main.js` unmodified — an import map swaps
 only its SDK import — and asserts the rules from HANDOFF §4 that no unit
