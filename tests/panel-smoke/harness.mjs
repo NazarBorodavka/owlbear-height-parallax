@@ -456,24 +456,37 @@ check("the four kinds are kept distinguishable",
       imported.map((w) => w.metadata[WALL_KEY].kind).join(","));
 
 /* The host rejects WALL and LIGHT items outright, whatever the SDK's
- * builders suggest. Vision comes from the official Dynamic Fog
- * extension, which reads ordinary drawables: a PATH on the fog layer is
- * a wall, a LINE there carrying door metadata is a door, and an
- * invisible circle carrying light metadata is a light. */
-check("walls are paths on the fog layer, which is what reads as a wall",
-      ofKind("wall").every((w) => w.type === "PATH" && w.layer === "FOG"),
-      ofKind("wall").map((w) => `${w.type}/${w.layer}`).join(","));
-check("doors are lines on the fog layer carrying their open state",
-      ofKind("door").every((d) => d.type === "LINE" && d.layer === "FOG"
-        && Array.isArray(d.metadata["rodeo.owlbear.dynamic-fog/doors"])),
+ * builders suggest, so vision is whatever a fog extension reads. The
+ * default is Smoke & Spectre: an invisible, locked CURVE on the POINTER
+ * layer carrying com.battle-system.smoke flags -- a format read off
+ * items Smoke itself made, since it publishes no contract. */
+const SMOKE = "com.battle-system.smoke";
+check("walls are Smoke vision lines by default",
+      ofKind("wall").every((w) => w.type === "CURVE" && w.layer === "POINTER"
+        && w.metadata[`${SMOKE}/isVisionLine`] === true
+        && w.metadata[`${SMOKE}/blocking`] === true
+        && w.metadata[`${SMOKE}/doubleSided`] === true),
+      JSON.stringify(ofKind("wall")[0] && ofKind("wall")[0].metadata));
+check("and they are invisible and locked, as Smoke's own lines are",
+      ofKind("wall").every((w) => w.visible === false && w.locked === true));
+check("their segments are straight, not smoothed",
+      ofKind("wall").every((w) => w.tension === 0 && w.closed === false));
+check("doors are vision lines flagged as doors",
+      ofKind("door").every((d) => d.type === "CURVE"
+        && d.metadata[`${SMOKE}/isDoor`] === true),
       JSON.stringify(ofKind("door")[0] && ofKind("door")[0].metadata));
-check("a closed door is imported closed",
-      ofKind("door").every((d) =>
-        d.metadata["rodeo.owlbear.dynamic-fog/doors"][0].open === false));
+check("a closed door blocks; Smoke decides passage with that flag",
+      ofKind("door").every((d) => d.metadata[`${SMOKE}/blocking`] === true));
 check("lights are invisible circles carrying their radius",
       ofKind("light").every((l) => l.type === "SHAPE" && l.fillOpacity === 0
         && l.metadata["rodeo.owlbear.dynamic-fog/light"].attenuationRadius > 0),
       JSON.stringify(ofKind("light")[0] && ofKind("light")[0].metadata));
+/* The other fog extension is a config switch, not a rewrite. */
+await saveCfg((c) => { c.fogSystem = "fog"; });
+check("switching to Dynamic Fog is just a setting",
+      normaliseConfig(mock.store.metadata[CONFIG_KEY]).fogSystem === "fog");
+await saveCfg((c) => { c.fogSystem = "smoke"; });
+
 check("everything is attached to the map, so it travels with it",
       imported.every((i) => i.attachedTo === "item-map2"),
       imported.map((i) => i.attachedTo).join(","));
@@ -482,10 +495,11 @@ check("everything is attached to the map, so it travels with it",
  * (2,1), dpi 150, map corner at (1000,500) -> 1000 + 5*150 = 1750,
  * 500 + 1*150 = 650. This is the number that silently goes wrong if
  * map_origin is not subtracted. */
-const firstWall = ofKind("wall").find((w) => w.name === "Ground floor wall");
+const firstWall = ofKind("wall").find((w) =>
+  w.metadata[WALL_KEY].layer === 0 && w.points);
 check("wall coordinates land where the map actually is",
-      firstWall.commands[0][1] === 1750 && firstWall.commands[0][2] === 650,
-      JSON.stringify(firstWall.commands[0]));
+      firstWall.points[0].x === 1750 && firstWall.points[0].y === 650,
+      JSON.stringify(firstWall.points[0]));
 
 const after = normaliseConfig(mock.store.metadata[CONFIG_KEY]);
 check("three layers were configured automatically",

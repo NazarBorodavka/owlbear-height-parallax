@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   NAMESPACE, CONFIG_KEY, HEIGHT_KEY, TRACKER_RECT_KEY, LAYER_SLOTS,
-  HEIGHT_MAX, SCHEMA_VERSION, defaultConfig, normaliseConfig, snapHeight,
+  HEIGHT_MAX, SCHEMA_VERSION, FOG_SYSTEMS, defaultConfig, normaliseConfig, snapHeight,
   isConfigured, activeLayers, itemHeight, keysWritten,
 } from "./config.mjs";
 
@@ -251,4 +251,20 @@ test("an older config keeps the arrangement it already had", () => {
   // Garbage falls back to the default rather than throwing.
   assert.equal(normaliseConfig({ projector: { source: "nonsense" } })
                .projector.source, "synced");
+});
+
+test("the fog system is a stable, validated choice", () => {
+  // There is no neutral wall format -- Owlbear has no wall item an
+  // extension can create -- so this decides what the import produces and
+  // has to survive a reload like any other save-format field.
+  const c = defaultConfig();
+  assert.equal(c.fogSystem, "smoke");
+  assert.deepEqual(normaliseConfig(c), c);
+  for (const v of ["smoke", "fog", "both"]) {
+    assert.equal(normaliseConfig({ fogSystem: v }).fogSystem, v);
+  }
+  for (const bad of ["dynamic", "", null, 7, {}]) {
+    assert.equal(normaliseConfig({ fogSystem: bad }).fogSystem, "smoke",
+                 `for ${JSON.stringify(bad)}`);
+  }
 });

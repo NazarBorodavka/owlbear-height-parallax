@@ -241,17 +241,28 @@ Fog** extension reads. The SDK does export `buildWall()` and
 in Owlbear is supplied by an extension reading ordinary drawables, not by
 a native wall type.
 
-**Smoke & Spectre keeps its own walls, doors and elevation in private
-metadata with no published contract**, so nothing here targets it yet. If
-you use it, the panel's **Inspect selection** section is how to change
-that: draw one wall and one door with Smoke, select each, and read the
-keys it wrote. That is the only honest way to target a closed format —
-guessing at another extension's private shapes and writing them is how
-you corrupt someone's scene.
+The import targets **Smoke & Spectre** by default, and the dropdown in
+the import section switches to Dynamic Fog or both. There is no neutral
+form to produce — the SDK exports `buildWall()`, but the host refuses to
+create that item type, so vision is whatever a fog extension reads and
+the two read entirely different things.
 
-Smoke also has its own `.dd2vtt` import. Using it for walls and lights
-while this extension handles the floors and heights is a perfectly good
-split, and needs no reverse-engineering at all.
+Smoke's format is not published, so it was not guessed at: it was read
+off vision lines Smoke itself created, using the panel's **Inspect
+selection** pane. A vision line is an invisible, locked `CURVE` on the
+`POINTER` layer carrying `com.battle-system.smoke/*` flags, with
+`blocking` deciding passage — so an open door imports open.
+
+Two things to know when using Smoke:
+
+* Imported walls are **invisible and locked**, exactly like the ones
+  Smoke makes, so you will only see them with Smoke's own tools selected.
+* **Smoke's elevation layers are its own** and nothing here sets them.
+  Its toolbar numbers them 1–5, the same count as this extension's slots,
+  so keep the numbering parallel and toggle both.
+
+If anything stops working after a Smoke update, **Inspect selection** is
+how to find out what changed: draw one of its walls, select it, compare.
 
 ### The parallax spike, on the real table
 

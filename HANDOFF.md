@@ -539,6 +539,38 @@ the user rather than quietly scoping it down:
      control Smoke & Spectre's elevation layers — set the matching
      layer there too") rather than implying automatic cooperation that
      isn't real.
+  **UPDATE 2026-11-30 — Smoke & Spectre's format is now known, and
+  targeted.** Not reverse-engineered from their code (there is none to
+  read) but read off items the extension itself created, through this
+  extension's own Inspect pane. A vision line is:
+
+  ```jsonc
+  { "type": "CURVE", "layer": "POINTER", "visible": false, "locked": true,
+    "metadata": {
+      "com.battle-system.smoke/isVisionLine": true,
+      "com.battle-system.smoke/blocking": true,
+      "com.battle-system.smoke/doubleSided": true,
+      "com.battle-system.smoke/isDoor": true   // doors only
+    } }
+  ```
+
+  `blocking` is what decides passage, so an open door imports with it
+  false. Note it is a `CURVE`, not the `PATH` Dynamic Fog uses, and it
+  sits on `POINTER` rather than `FOG`. `config.fogSystem` selects
+  `"smoke" | "fog" | "both"`, defaulting to Smoke.
+
+  This is READ-only interop in the sense §6.7.2 meant — nothing here
+  reads or writes Smoke's own items. It creates new items in the shape
+  Smoke recognises, which is the same thing any map importer does, and
+  carries this extension's own stamp so a re-import replaces only what it
+  made. If Smoke changes its format, imported walls stop being seen by
+  it; they do not corrupt anything.
+
+  Still unaddressed: **Smoke's five elevation layers are its own**, and
+  nothing here sets them. Its toolbar numbers them 1-5, the same count as
+  this extension's slots, so §6.7.1's parallel numbering remains the
+  answer — and the panel now says so at the point of import.
+
   2. **Best-effort metadata read, as a boxed spike (Phase 3b, optional,
      time-boxed, not a blocker):** `item.metadata` is visible to every
      extension in the scene (it's the one cross-extension channel that

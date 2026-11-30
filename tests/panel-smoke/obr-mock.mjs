@@ -70,7 +70,8 @@ function builder(base) {
                    "disableAttachmentBehavior", "commands", "fillRule",
                    "fillColor", "fillOpacity", "strokeColor", "strokeOpacity",
                    "strokeWidth", "strokeDash", "startPosition", "endPosition",
-                   "width", "height", "shapeType", "style"]) {
+                   "width", "height", "shapeType", "style", "points",
+                   "tension", "closed"]) {
     b[k] = (v) => { item[k] = v; return b; };
   }
   b.build = () => item;
@@ -82,6 +83,7 @@ function builder(base) {
  * [LABEL] / [LINE] / [POINTER] / [RULER] / [SHAPE] / [TEXT] / [PATH].
  * Leaving them out of the mock means going back to them fails here too. */
 export const buildPath = () => builder({ type: "PATH", layer: "DRAWING" });
+export const buildCurve = () => builder({ type: "CURVE", layer: "DRAWING" });
 export const buildLine = () => builder({ type: "LINE", layer: "DRAWING" });
 export const buildShape = () => builder({ type: "SHAPE", layer: "DRAWING" });
 export const Command = { MOVE: 0, LINE: 1, QUAD: 2, CONIC: 3, CUBIC: 4, CLOSE: 5 };

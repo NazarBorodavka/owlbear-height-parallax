@@ -99,6 +99,22 @@ export const SCHEMA_VERSION = 1;
  */
 export const PROJECTOR_SOURCES = ["synced", "viewport", "manual"];
 
+/* Which fog extension the imported walls and doors are made for.
+ *
+ * Owlbear has no native wall item an extension can create -- `addItems`
+ * rejects type WALL outright -- so vision is whatever a fog extension
+ * reads, and the two common ones read entirely different things:
+ *
+ *   "smoke"  Smoke & Spectre. A CURVE on the POINTER layer, invisible
+ *            and locked, carrying com.battle-system.smoke/* flags. Read
+ *            off items the extension itself created, since it is closed
+ *            source with no published contract (HANDOFF 6.7).
+ *   "fog"    The official Dynamic Fog. A PATH on the FOG layer is a
+ *            wall; a LINE there with its door metadata is a door.
+ *   "both"   For a table running both, or unsure which.
+ */
+export const FOG_SYSTEMS = ["smoke", "fog", "both"];
+
 const DEFAULT_TINTS = ["#8899aa", "#99aa88", "#aa8899", "#aa9988", "#8899cc"];
 
 export function defaultLayer(i) {
@@ -122,6 +138,7 @@ export function defaultLayer(i) {
 export function defaultConfig() {
   return {
     version: SCHEMA_VERSION,
+    fogSystem: "smoke",
     projector: {
       // A projector client following this view through Sync View is the
       // arrangement this project actually uses.
@@ -213,7 +230,7 @@ function normaliseLayer(raw, i) {
 export function normaliseConfig(raw) {
   const d = defaultConfig();
   if (!raw || typeof raw !== "object") return d;
-  const { version, projector, layers, ...rest } = raw;
+  const { version, projector, layers, fogSystem, ...rest } = raw;
   const p = (projector && typeof projector === "object") ? projector : {};
   const { source, useTrackerExtensionRect, manualRect, heightCm, cellMm,
           ...prest } = p;
@@ -240,6 +257,7 @@ export function normaliseConfig(raw) {
     // claim to have migrated it.
     version: num(version) !== null && version > SCHEMA_VERSION
       ? version : SCHEMA_VERSION,
+    fogSystem: FOG_SYSTEMS.includes(fogSystem) ? fogSystem : d.fogSystem,
     projector: {
       ...prest,
       source: src,
