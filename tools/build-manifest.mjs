@@ -91,10 +91,13 @@ function stamp(dir, id) {
     const file = join(dir, name);
     let text = readFileSync(file, "utf8");
     text = text
-      /* Script and stylesheet references inside HTML -- but NOT in
-       * index.html, which is cached under a URL with no query and would
-       * then hand out stale stamps. Its bootstrap busts main.js at
-       * runtime and main.js re-points the stylesheet; see both. */
+      /* Script and stylesheet references inside HTML -- but NEVER in
+       * index.html. That file is fetched through the manifest's popover
+       * URL, which carries no query, so the browser caches it; a stamp
+       * written into a cached file is a stale stamp, and pointed at a
+       * main.js the browser also had cached. Stamping it achieved
+       * exactly nothing, twice. It is left plain, and the build id shown
+       * in the panel is what makes its staleness visible instead. */
       .replace(/\b(src|href)="(?!https?:|\/\/|#)([^"?#]+\.(?:js|mjs|css|svg))"/g,
                (_, attr, ref) =>
                  name === "index.html" ? `${attr}="${ref}"` : `${attr}="${ref}?v=${id}"`)

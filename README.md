@@ -46,11 +46,23 @@ bash tools/test.sh               # pure logic: the formulas, the save format,
 bash tests/run-panel-smoke.sh    # the real panel against a mock SDK, in headless Chrome
 ```
 
-It also builds the deployable copy and checks the caching scheme: every
-local reference carries a content hash, *except* `index.html`, which must
-not — it is fetched through the manifest's popover URL, which has no
-query, so the browser caches it and a stale copy would hand out stale
-stamps for everything else. It busts `main.js` at runtime instead. That stamping is why a pushed fix is a fix you
+It also builds the deployable copy and checks how it loads. `index.html`
+must load `main.js` plainly, with no stamp and no inline script — three
+attempts to be cleverer each failed silently, and the tests exist to stop
+a fourth:
+
+* an **inline** module bootstrap is blocked by the Content-Security-Policy
+  on Owlbear's extension iframe: the panel renders and no script runs;
+* a **build-time stamp on `index.html`** does nothing, because that file
+  is itself cached under a query-less URL and so only ever hands out
+  stale stamps;
+* a **dynamic import** from a bootstrap file stopped the SDK receiving
+  Owlbear's one-shot `OBR_READY`, leaving the panel waiting forever.
+
+GitHub Pages caches `index.html` and `main.js` for ten minutes. That is
+the cost of loading plainly, and the **build id in the panel's corner**
+is what makes it visible — which was the only part of this actually worth
+solving. Modules below `main.js` still carry content hashes. That stamping is why a pushed fix is a fix you
 are actually running: GitHub Pages serves with `cache-control:
 max-age=600`, and a browser will happily keep executing a ten-minute-old
 `main.js` inside Owlbear's extension iframe — a hard reload of the

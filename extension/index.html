@@ -49,10 +49,15 @@
 </main>
 
 <footer><p id="status" class="status">Connecting to Owlbear...</p></footer>
-<!-- Loaded by src, not inline: an inline module script is blocked by
-     the Content-Security-Policy on Owlbear's extension iframe, and fails
-     silently -- the panel renders and no script ever runs. boot.js is
-     what cache-busts main.js; see the comment in it. -->
-<script type="module" src="boot.js"></script>
+<!-- Loaded directly, with no bootstrap and no cache-busting.
+     Three separate failures came out of trying to be clever here: an
+     inline module script (blocked by Owlbear's iframe CSP), a build-time
+     stamp on this file (which is itself cached, so it only ever handed
+     out stale stamps), and a dynamic import (after which the SDK stopped
+     receiving Owlbear's one-shot OBR_READY, for reasons never pinned
+     down). This is the arrangement that works. GitHub Pages caches it
+     for ten minutes; the build id in the panel's corner is what makes
+     that visible, which was the only real problem worth solving. -->
+<script type="module" src="main.js"></script>
 </body>
 </html>

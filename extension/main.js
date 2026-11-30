@@ -1657,19 +1657,6 @@ function recordError(e) {
   renderErrorDetail();
 }
 
-/* index.html is cacheable by design (see its bootstrap), so the
- * stylesheet it links cannot carry a build stamp either. This file is
- * always current, so it is the one place that knows which stylesheet
- * goes with this code. Re-pointing the existing link rather than adding
- * one means no flash of unstyled panel. */
-function syncStylesheet() {
-  if (BUILD_ID === "dev") return;
-  const link = document.querySelector('link[rel="stylesheet"]');
-  if (!link) return;
-  const want = `style.css?v=${BUILD_ID}`;
-  if (!link.getAttribute("href").includes(BUILD_ID)) link.setAttribute("href", want);
-}
-
 function renderBuildId() {
   let el = $("buildId");
   if (!el) {
@@ -1810,7 +1797,6 @@ async function onSceneReady(ready) {
  * blocked: the panel looked exactly like a slow connection. Stamping the
  * build id into the corner the moment the code loads makes the two
  * cases tell themselves apart -- no id means no script. */
-syncStylesheet();
 renderBuildId();
 /* Two very different failures used to look the same from here. isAvailable
  * is the SDK's own answer to "am I embedded in Owlbear at all" -- it is

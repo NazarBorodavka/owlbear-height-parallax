@@ -35,43 +35,25 @@ test("every local reference carries the build id", () => {
   const id = idOf(out);
   assert.match(id, /^[0-9a-f]{8}$/, `build id was ${id}`);
 
-  /* index.html deliberately carries NO stamp. It is fetched through the
-   * manifest's popover URL, which has no query, so the browser caches it
-   * for as long as Pages asks -- and a stale copy would then request the
-   * old stamped main.js, which it also has cached. That is how the first
-   * version of this quietly achieved nothing. It busts main.js at
-   * runtime instead, and main.js re-points the stylesheet. */
+  /* index.html carries no stamps, and loads main.js plainly.
+   *
+   * Three attempts to be cleverer than this each failed in a different
+   * silent way: an inline module script (blocked by the CSP on Owlbear's
+   * extension iframe -- panel renders, nothing runs), a build-time stamp
+   * on index.html (cached under a query-less URL, so it only ever handed
+   * out stale stamps for everything else), and a dynamic import from a
+   * bootstrap file (after which the SDK no longer received Owlbear's
+   * one-shot OBR_READY and the panel waited forever).
+   *
+   * Pages caches this file for ten minutes. That is the cost, and the
+   * build id in the panel's corner is what makes it visible. */
   assert.doesNotMatch(read(out, "index.html"), /src="[^"]*\?v=/);
   assert.doesNotMatch(read(out, "index.html"), /href="style\.css\?v=/);
-
-  /* And the bootstrap must stay an EXTERNAL file. The same code inline
-   * loads fine in a bare browser and silently does nothing inside
-   * Owlbear, whose extension iframe blocks inline scripts: the panel
-   * renders, the stylesheet applies, and no script ever runs. */
-  assert.match(read(out, "index.html"), /<script type="module" src="boot\.js"><\/script>/,
-               "the bootstrap must be loaded by src, never inline");
+  assert.match(read(out, "index.html"), /<script type="module" src="main\.js"><\/script>/,
+               "index.html must load main.js directly");
   assert.doesNotMatch(read(out, "index.html"), /<script(?![^>]*\bsrc=)/,
                       "index.html must contain no inline script");
-  assert.match(read(out, "boot.js"), /import\(`\.\/main\.js\?v=\$\{Date\.now\(\)\}`\)/,
-               "boot.js must cache-bust main.js at runtime");
 
-  /* boot.js must import the SDK STATICALLY, and from the identical URL
-   * main.js uses. Two separate reasons, both of which fail silently:
-   *
-   * static, because the SDK's message bus only hears Owlbear's one-shot
-   * OBR_READY if it exists when that message arrives -- loading the SDK
-   * behind two serial fetches leaves the panel waiting forever;
-   *
-   * identical, because module records are keyed by resolved URL, so a
-   * different specifier would give main.js a second, unconnected SDK. */
-  const sdkIn = (f) => [...read(out, f)
-    .matchAll(/["'`](https:\/\/cdn\.jsdelivr\.net\/npm\/@owlbear-rodeo\/sdk@[^"'`]+)["'`]/g)]
-    .map((m) => m[1]);
-  assert.match(read(out, "boot.js"), /^import "https:\/\/cdn\.jsdelivr\.net\/npm\/@owlbear-rodeo\/sdk@[^"]+";$/m,
-               "boot.js must import the SDK statically");
-  assert.deepEqual([...new Set([...sdkIn("boot.js"), ...sdkIn("main.js")])].length, 1,
-    `boot.js and main.js must name the same SDK URL, got `
-    + `${JSON.stringify([...new Set([...sdkIn("boot.js"), ...sdkIn("main.js")])])}`);
   for (const dep of ["config.mjs", "visibility.mjs", "uvtt.mjs"]) {
     assert.match(read(out, "main.js"),
       new RegExp(`from "\\./${dep.replace(".", "\\.")}\\?v=${id}"`), dep);
@@ -88,7 +70,7 @@ test("stamping changes nothing except the references", () => {
   // ever matches more than it should, this is what catches it.
   const out = build();
   const id = idOf(out);
-  for (const f of ["main.js", "index.html", "boot.js", "height-menu.js",
+  for (const f of ["main.js", "index.html", "height-menu.js",
                    "height-menu.html", "config.mjs", "visibility.mjs",
                    "uvtt.mjs"]) {
     const stripped = read(out, f).split(`?v=${id}`).join("")
@@ -117,7 +99,7 @@ test("tests and fixtures are never deployed", () => {
   assert.ok(!names.some((n) => n.endsWith(".test.mjs")), names.join(", "));
   assert.ok(!names.includes("fixtures"), names.join(", "));
   // ...and everything the extension actually needs is.
-  for (const n of ["manifest.json", "index.html", "boot.js", "main.js", "style.css",
+  for (const n of ["manifest.json", "index.html", "main.js", "style.css",
                    "icon.svg", "config.mjs", "visibility.mjs", "uvtt.mjs",
                    "height-menu.html", "height-menu.js"]) {
     assert.ok(names.includes(n), `${n} is missing from the build`);
