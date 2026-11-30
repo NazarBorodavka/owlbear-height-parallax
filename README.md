@@ -100,10 +100,8 @@ Open a scene, then the **Height Layers** panel. Worth trying, in order:
    offers the same thing.
 3. Hide a token yourself, then toggle the roof off and on. It stays
    hidden — the extension only ever reveals what it hid.
-4. **Import a Dungeon Alchemist map**: export your map as Universal VTT
-   with *every floor*, drop the image on the scene, select it, then choose
-   all the `.dd2vtt` files at once. Each floor becomes a layer with its
-   walls.
+4. **Import a Dungeon Alchemist map** — see the next section; it is the
+   one step with real setup to it.
 5. **Viewpoint & projector**: leave it on *"A projector client following
    this view (Sync View)"*. With Sync View on, the projected area is
    simply this view and there is nothing to calibrate; with it off, the
@@ -120,6 +118,76 @@ only in the Phase 0 spike until Phase 0 has been validated on real
 hardware — see below. Lights are parsed from a DA import but not created
 yet (Phase 5). Walls are native Owlbear walls, so they do something only
 for a vision system that reads those.
+
+### Importing a Dungeon Alchemist map
+
+A multi-storey Dungeon Alchemist map becomes one height layer per floor,
+with that floor's walls. Heights are **derived from the floor number in
+the filename**, not read from the file — no VTT format carries elevation
+(HANDOFF §6.8 has the research).
+
+**In Dungeon Alchemist**
+
+1. Export the map as **Universal VTT**, with the export set to produce
+   **every floor** rather than only the ground floor.
+
+   *How to tell it worked:* you should get one `.dd2vtt` per storey, with
+   a number on the end — `Tavern_00.dd2vtt`, `Tavern_01.dd2vtt`, … If you
+   get a single file with no number, only one floor was exported, and the
+   import will treat it as the ground floor on its own. (Older Dungeon
+   Alchemist builds write `Tavern-_00`; both are understood.)
+
+2. Export the map **as an image as well**. You need a picture to put on
+   the Owlbear scene — the walls are positioned relative to it. The
+   `.dd2vtt` does contain the image inside it, but this extension does not
+   place it; see the limitation below.
+
+**In Owlbear**
+
+3. Put the **ground floor image** on the scene as a map, and make sure
+   one square of the map lines up with one square of the scene grid. The
+   import checks this and warns if the map is more than 2% off, because
+   walls aligned to a mis-scaled map land in visibly wrong places.
+4. **Click the map image to select it.** The import aligns the walls to
+   its top-left corner, so it needs to know which item is the map. (If
+   the scene has exactly one map-layer item, it will find it on its own.)
+5. Open **Import a Dungeon Alchemist map** in the panel and set **Height
+   of one storey** — how many grid cells tall each floor is. Floor *k*
+   ends up at *k* × that.
+6. Choose **all the `.dd2vtt` files at once** in the file picker. Order
+   does not matter; the floor numbers in the names decide the stacking.
+7. Check the preview. It lists every floor with its derived height and
+   its wall, light and door counts, and warns about anything that will
+   not do what you expect. Then press **Import**.
+
+**Picking a storey height.** It interacts with the projector settings: at
+a 50 cm projector and a 40 mm grid cell, layers stop being usable above
+about 5 cells. So 3 cells per storey gives you a ground floor and a first
+floor comfortably, and a second floor at 6 cells will be flagged as too
+tall to show without smearing. Lower the storey height or raise the
+projector height — the panel recalculates the ceiling either way.
+
+**What you get:** layers named *Ground floor*, *Floor 1*, … at the
+derived heights, each enabled, each with native Owlbear `Wall` items for
+both its walls and its furniture sight-blockers. Re-importing replaces
+what a previous import created and leaves walls you drew by hand alone.
+
+**What you do not get yet:**
+
+* **The upper floors' artwork.** Only the image you placed yourself is
+  shown. Toggling a layer hides the items underneath it; it does not swap
+  the map picture for that floor's. Automating this is possible —
+  `buildImageUpload` plus `OBR.assets.uploadImages` is the likely path,
+  and the image is already sitting inside each `.dd2vtt` — but it is not
+  built, and the upload-and-place flow has not been verified.
+* **Lights.** They are parsed and counted in the preview but not created
+  as `Light` items; that is Phase 5, where they need height-aware falloff
+  anyway.
+
+**If the walls land in the wrong place**, it is almost always one of
+three things: the wrong item was selected, the map is not scaled so one
+map square equals one grid square, or the files came from two different
+Dungeon Alchemist maps. The preview warns about the second and third.
 
 ### The parallax spike, on the real table
 

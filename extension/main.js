@@ -318,9 +318,10 @@ function renderImport() {
 
   const intro = document.createElement("p");
   intro.className = "note";
-  intro.textContent = "Export your map from Dungeon Alchemist as Universal "
-    + "VTT with every floor, then choose all the .dd2vtt files at once. "
-    + "Each floor becomes a height layer with its walls.";
+  intro.textContent = "Put the ground floor image on the scene and select "
+    + "it, then choose all of the map's .dd2vtt files at once - Dungeon "
+    + "Alchemist numbers them _00, _01 and so on, and those numbers decide "
+    + "which floor is which. Each becomes a height layer with its walls.";
   body.append(intro);
 
   const file = document.createElement("input");
@@ -333,14 +334,23 @@ function renderImport() {
   r.className = "row";
   const lab = document.createElement("label");
   lab.className = "grow";
-  lab.textContent = "Height of one storey";
+  lab.textContent = "Height of one storey (cells)";
   r.append(lab, stepper(importStorey, (v) => {
     importStorey = v === null ? HEIGHT_STEP : v;
     rebuildPlan();
   }, { min: HEIGHT_STEP, max: maxUsefulHeightCells(cfg), placeholder: "cells" }));
   body.append(r);
 
-  if (!importPlan) return;
+  if (!importPlan) {
+    const hint = document.createElement("p");
+    hint.className = "note";
+    const cap = maxUsefulHeightCells(cfg);
+    hint.textContent = `Floor 1 lands at ${fmtH(importStorey)}, floor 2 at `
+      + `${fmtH(importStorey * 2)}. This projector height can show layers up `
+      + `to about ${cap} cells.`;
+    body.append(hint);
+    return;
+  }
 
   badge.textContent = `${importPlan.floors.length} floor(s)`;
   const ul = document.createElement("ul");
