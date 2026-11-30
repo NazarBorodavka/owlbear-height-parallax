@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Height Layers</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!--
+  HANDOFF 6.2 and 4.5 together are the whole layout brief: the per-layer
+  visibility toggles must be reachable without scrolling or hunting, and
+  the panel must stay visually light when idle because the GM is already
+  running the token tracker's panel beside it. So the toggle strip is
+  sticky and everything else is a collapsed <details> -- designed that way
+  from the start rather than retrofitted after the panel grew, which is
+  what happened to the sibling extension.
+-->
+<header>
+  <div id="layerStrip" class="strip" role="group" aria-label="Height layers"></div>
+  <p id="stripHint" class="hint"></p>
+</header>
+
+<main>
+  <details id="selDetails">
+    <summary>Set a height <span class="badge" id="selBadge"></span></summary>
+    <div class="body" id="selBody"></div>
+  </details>
+
+  <details>
+    <summary>Layer settings</summary>
+    <div class="body" id="layerBody"></div>
+  </details>
+
+  <details id="importDetails">
+    <summary>Import a Dungeon Alchemist map <span class="badge" id="importBadge"></span></summary>
+    <div class="body" id="importBody"></div>
+  </details>
+
+  <details>
+    <summary>Viewpoint &amp; projector</summary>
+    <div class="body" id="projBody"></div>
+  </details>
+</main>
+
+<footer><p id="status" class="status">Connecting to Owlbear...</p></footer>
+<script type="module" src="main.js"></script>
+</body>
+</html>

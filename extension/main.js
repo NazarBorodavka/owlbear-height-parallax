@@ -1,0 +1,1007 @@
+/* Height Layers - panel.
+ *
+ * Phase 1 of the handoff: the save format, the always-visible layer
+ * toggle strip, and the per-item height picker. No visuals, no walls, no
+ * shader -- those are Phases 2-5 and each of them reads the state this
+ * file writes.
+ *
+ * THE THREE RULES THIS FILE EXISTS UNDER (HANDOFF 4), none of which the
+ * other extension can defend itself against, because the two never talk
+ * directly and only ever meet in scene state:
+ *
+ *  1. It never writes item.position. Not once, not "temporarily", not for
+ *     a height-corrected preview. The token tracker owns position for
+ *     every mapped token and writes it from a background poll loop; a
+ *     second writer racing that loop reads as jitter or drift, and
+ *     neither extension's logs would show the other's writes. The only
+ *     item field this phase writes at all is metadata, under our own key.
+ *  2. It writes only inside com.candlewickstudio.heightlayers/* and reads
+ *     com.physicaltokentracker/* without ever writing it. Every key is in
+ *     config.mjs so that claim can be checked in one place -- and it is
+ *     checked, by config.test.mjs.
+ *  3. Nothing here runs on a timer. Every write is caused by a user
+ *     gesture and every refresh by an SDK event. The projector machine's
+ *     frame budget is already spoken for by the tracker's view-rect
+ *     refresh, and a second extension waking up on an interval is exactly
+ *     the kind of competition that work was trying to avoid.
+ */
+import OBR, { buildWall } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
+import {
+  CONFIG_KEY, HEIGHT_KEY, WALL_KEY, TRACKER_RECT_KEY, HEIGHT_STEP, HEIGHT_MAX,
+  defaultConfig, normaliseConfig, snapHeight, isConfigured, itemHeight,
+  viewpointHeightCells, maxUsefulHeightCells, displacementFactor,
+  effectiveRect, nadirScene,
+} from "./config.mjs";
+import {
+  planVisibility, itemsHiddenByUs, applyHide, applyShow, relevantSignature,
+} from "./visibility.mjs";
+import { parseUvtt, toScene, planImport, UvttError } from "./uvtt.mjs";
+
+const $ = (id) => document.getElementById(id);
+
+let cfg = defaultConfig();
+let sceneReady = false;
+let selection = [];          // item ids
+let selItems = [];           // the items themselves, for their current heights
+let trackerRect = null;      // read-only, may stay null forever
+let role = "PLAYER";
+let allItems = [];           // last seen scene items, for the visibility pass
+let lastSignature = null;
+let applying = false;
+let hiddenCount = 0;
+let importPlan = null;       // the parsed, previewed, not-yet-applied import
+let importStorey = 3;        // cells per storey; the one derived-height knob
+let viewportRect = null;     // this client's visible scene rect, read on demand
+let syncMine = false;        // THIS client is broadcasting its view
+let syncOthers = false;      // some OTHER client in the party is
+let syncActive = false;      // either of the above
+
+/* ------------------------------------------------------------------ */
+/* Scene state                                                         */
+/* ------------------------------------------------------------------ */
+
+/* Config is re-normalised on every read rather than trusted. The blob in
+ * scene metadata can predate this build, postdate it, or have been
+ * written by a half-finished edit in another tab; see config.mjs. */
+function adoptMetadata(meta) {
+  cfg = normaliseConfig(meta ? meta[CONFIG_KEY] : null);
+  trackerRect = (meta && meta[TRACKER_RECT_KEY]) || null;
+  renderAll();
+  // A layer toggle arriving from this panel or from another client means
+  // the rule's inputs changed, so the scene has to be brought back in
+  // line with it.
+  void syncVisibility();
+}
+
+/* The scene rectangle this client is currently showing.
+ *
+ * When the projector is fed by CASTING this laptop's screen, this IS the
+ * projected rectangle -- there is no second Owlbear client to ask, and no
+ * calibration step, because the projector shows exactly what this browser
+ * shows.
+ *
+ * Ported from the sibling token-tracker extension rather than re-derived,
+ * per HANDOFF 4.6, because the obvious implementation is wrong in a way
+ * that is hard to spot: ViewportTransform is {position, scale} with no
+ * stated convention, and `position` is where the scene origin lands ON
+ * SCREEN -- not the scene coordinate at the screen origin. Reconstructing
+ * the rect from getPosition()/getScale() under the natural reading put
+ * every item at scene (0, 0). inverseTransformPoint is the host app's own
+ * screen->scene conversion and cannot drift from it.
+ *
+ * What is deliberately NOT ported is that extension's cached viewport
+ * size: the cache exists because it polls at ~20Hz, and this reads once
+ * per render of a collapsed panel section.
+ */
+async function readViewportRect() {
+  try {
+    const [w, h] = await Promise.all([
+      OBR.viewport.getWidth(), OBR.viewport.getHeight(),
+    ]);
+    if (!(w > 0) || !(h > 0)) return null;
+    const [tl, br] = await Promise.all([
+      OBR.viewport.inverseTransformPoint({ x: 0, y: 0 }),
+      OBR.viewport.inverseTransformPoint({ x: w, y: h }),
+    ]);
+    const rect = { x: tl.x, y: tl.y, w: br.x - tl.x, h: br.y - tl.y };
+    return rect.w > 0 && rect.h > 0 ? rect : null;
+  } catch {
+    return null;
+  }
+}
+
+async function refreshViewportRect() {
+  viewportRect = await readViewportRect();
+  renderProjector();
+}
+
+const rects = () => ({ tracker: trackerRect, viewport: viewportRect,
+                       syncActive });
+
+/* Whether Sync View is live, which decides whether the projected
+ * rectangle is this view (it is following us) or the rectangle the token
+ * tracker parked (it is not).
+ *
+ * Two non-obvious things, both learned the hard way in the sibling
+ * project and reproduced here rather than rediscovered (HANDOFF 4.6):
+ *
+ *  1. OBR.party is the OTHER players and does not include this client, so
+ *     a GM who has switched their own sync view on to drive the projector
+ *     does not appear in it at all. Watching only the party leaves this
+ *     permanently false on the one machine that matters.
+ *  2. The flags are read from the EVENT PAYLOADS, synchronously. A
+ *     one-shot Sync View fires two changes milliseconds apart, and a
+ *     handler that re-queries getSyncView() inside an async callback
+ *     races itself: both invocations resolve to the final value and
+ *     neither sees the transition.
+ */
+function onSyncFlagsChanged() {
+  const active = Boolean(syncMine || syncOthers);
+  if (active === syncActive) return;
+  syncActive = active;
+  // Sync just started or stopped, so which rectangle counts has changed.
+  void refreshViewportRect();
+}
+
+function watchSyncView() {
+  OBR.party.onChange((players) => {
+    syncOthers = Array.isArray(players) && players.some((pl) => pl.syncView);
+    onSyncFlagsChanged();
+  });
+  Promise.all([
+    OBR.player.getSyncView().catch(() => false),
+    OBR.party.getPlayers().catch(() => []),
+  ]).then(([mine, players]) => {
+    syncMine = Boolean(mine);
+    syncOthers = Array.isArray(players) && players.some((pl) => pl.syncView);
+    syncActive = Boolean(syncMine || syncOthers);
+    void refreshViewportRect();
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Phase 2: applying the visibility rule (HANDOFF 6.3)                 */
+/* ------------------------------------------------------------------ */
+
+/* Only one client may write these. Every connected player's panel sees
+ * the same config and the same items and would compute the same plan, so
+ * without a gate they would all race to write it -- harmlessly, since the
+ * writes are identical and idempotent, but pointlessly, and on the
+ * projector machine that is exactly the wasted work HANDOFF 4.3 is about.
+ * The GM is the client that is certain to be present and to have the
+ * permission, so the GM is the one that writes. */
+function mayWriteVisibility() {
+  return sceneReady && role === "GM";
+}
+
+async function syncVisibility() {
+  if (!mayWriteVisibility() || applying) return;
+  const plan = planVisibility(cfg, allItems);
+  hiddenCount = itemsHiddenByUs(allItems).length + plan.hide.length - plan.show.length;
+  renderHiddenCount();
+  if (!plan.hide.length && !plan.show.length) return;
+  applying = true;
+  try {
+    if (plan.hide.length) {
+      await OBR.scene.items.updateItems(plan.hide, (drafts) => drafts.forEach(applyHide));
+    }
+    if (plan.show.length) {
+      await OBR.scene.items.updateItems(plan.show, (drafts) => drafts.forEach(applyShow));
+    }
+  } catch (e) {
+    setStatus(`Could not apply layer visibility: ${e.message}`, "bad");
+  } finally {
+    applying = false;
+  }
+}
+
+/* The hot path. The token tracker rewrites positions continuously on the
+ * projector machine, so this fires there many times a second; a
+ * position-only change produces an identical signature and costs one
+ * string comparison and nothing else. */
+function onItemsChanged(items) {
+  allItems = items;
+  const sig = relevantSignature(items);
+  if (sig === lastSignature) return;
+  lastSignature = sig;
+  void syncVisibility();
+  renderSelection();
+}
+
+/* The escape hatch. These writes are global and live in the scene file,
+ * so a config that gets wiped -- or an extension that stops being
+ * installed -- could otherwise leave items hidden with no obvious way to
+ * get them back. Switching every layer off and clearing our marks is a
+ * state the GM can always reach and always undo from the strip. */
+async function showEverything() {
+  const ids = itemsHiddenByUs(allItems);
+  await saveConfig((c) => { for (const l of c.layers) l.enabled = false; });
+  if (!ids.length) return;
+  try {
+    await OBR.scene.items.updateItems(ids, (drafts) => drafts.forEach(applyShow));
+    setStatus(`Restored ${ids.length} item(s) and switched every layer off.`);
+  } catch (e) {
+    setStatus(`Could not restore hidden items: ${e.message}`, "bad");
+  }
+}
+
+async function saveConfig(mutate) {
+  const next = normaliseConfig(structuredClone(cfg));
+  mutate(next);
+  cfg = normaliseConfig(next);
+  renderAll();                       // optimistic: the panel must not feel
+                                     // laggy while a scene write round-trips
+  try {
+    // setMetadata merges at the top level, so writing our key leaves every
+    // other extension's keys -- including the tracker's -- untouched.
+    await OBR.scene.setMetadata({ [CONFIG_KEY]: cfg });
+  } catch (e) {
+    setStatus(`Could not save to the scene: ${e.message}`, "bad");
+  }
+}
+
+/* The one item write this phase makes. Note what is NOT in the draft
+ * callback: position, rotation, scale, visible, layer. Only our own
+ * metadata key, and 0 is stored as an ABSENT key rather than a literal 0
+ * (HANDOFF 5: "absent or 0 = ground") so that clearing a height leaves no
+ * trace in the scene file. */
+async function setItemHeights(ids, height) {
+  if (!ids.length) return;
+  try {
+    await OBR.scene.items.updateItems(ids, (items) => {
+      for (const it of items) {
+        if (height === null || height === 0) delete it.metadata[HEIGHT_KEY];
+        else it.metadata[HEIGHT_KEY] = height;
+      }
+    });
+    setStatus(height ? `Set ${ids.length} item(s) to ${fmtH(height)}.`
+                     : `Returned ${ids.length} item(s) to ground level.`);
+  } catch (e) {
+    setStatus(`Could not set the height: ${e.message}`, "bad");
+  }
+  await refreshSelection();
+}
+
+async function refreshSelection() {
+  if (!sceneReady || !selection.length) { selItems = []; renderSelection(); return; }
+  try {
+    const ids = new Set(selection);
+    const all = await OBR.scene.items.getItems((it) => ids.has(it.id));
+    selItems = all;
+  } catch {
+    selItems = [];
+  }
+  renderSelection();
+}
+
+/* ------------------------------------------------------------------ */
+/* Rendering                                                           */
+/* ------------------------------------------------------------------ */
+const fmtH = (h) => `${h.toFixed(1).replace(/\.0$/, "")} cell${h === 1 ? "" : "s"}`;
+
+function renderAll() {
+  renderStrip();
+  renderLayers();
+  renderSelection();
+  renderImport();
+  renderProjector();
+}
+
+/* ------------------------------------------------------------------ */
+/* Importing a Dungeon Alchemist map                                   */
+/* ------------------------------------------------------------------ */
+/* Why this exists and what it can and cannot do, since the limit is in
+ * the file format rather than in this code:
+ *
+ * Dungeon Alchemist exports Universal VTT (.dd2vtt) -- walls, doors,
+ * lights and the image, all in grid-cell coordinates. The format has NO
+ * elevation field of any kind; it describes one flat image. What it does
+ * have is that a multi-storey map exports as ONE FILE PER FLOOR, named
+ * MapName_00, MapName_01, ... So the floor ORDER is recoverable and the
+ * HEIGHT is not: heights are derived as floor index x storey height, one
+ * number the GM sets. (DA has no 3D export and its developers have said
+ * they do not plan one, so this is the richest data there is.)
+ *
+ * The map IMAGE is deliberately not imported. Owlbear already has an
+ * extension that does exactly that, and duplicating it would mean
+ * maintaining a base64 upload path for no gain. Instead the GM points at
+ * the map they already placed and the walls are aligned to its corner --
+ * which also works if they dragged the PNG in by hand.
+ */
+function renderImport() {
+  const body = $("importBody");
+  const badge = $("importBadge");
+  if (!body) return;
+  body.innerHTML = "";
+  badge.textContent = "";
+  if (!sceneReady) { body.innerHTML = `<p class="note">No scene is open.</p>`; return; }
+
+  const intro = document.createElement("p");
+  intro.className = "note";
+  intro.textContent = "Export your map from Dungeon Alchemist as Universal "
+    + "VTT with every floor, then choose all the .dd2vtt files at once. "
+    + "Each floor becomes a height layer with its walls.";
+  body.append(intro);
+
+  const file = document.createElement("input");
+  file.type = "file"; file.multiple = true; file.className = "files";
+  file.accept = ".dd2vtt,.uvtt,.df2vtt,.json,application/json";
+  file.addEventListener("change", () => void onFilesChosen([...file.files]));
+  body.append(file);
+
+  const r = document.createElement("div");
+  r.className = "row";
+  const lab = document.createElement("label");
+  lab.className = "grow";
+  lab.textContent = "Height of one storey";
+  r.append(lab, stepper(importStorey, (v) => {
+    importStorey = v === null ? HEIGHT_STEP : v;
+    rebuildPlan();
+  }, { min: HEIGHT_STEP, max: maxUsefulHeightCells(cfg), placeholder: "cells" }));
+  body.append(r);
+
+  if (!importPlan) return;
+
+  badge.textContent = `${importPlan.floors.length} floor(s)`;
+  const ul = document.createElement("ul");
+  ul.className = "floorList";
+  for (const f of importPlan.floors) {
+    const li = document.createElement("li");
+    if (f.tooTall) li.className = "bad";
+    const left = document.createElement("span");
+    left.textContent = `${f.label} - ${f.wallSegments} wall`
+      + `${f.wallSegments === 1 ? "" : "s"}`
+      + (f.lightCount ? `, ${f.lightCount} light${f.lightCount === 1 ? "" : "s"}` : "")
+      + (f.portalCount ? `, ${f.portalCount} door${f.portalCount === 1 ? "" : "s"}` : "");
+    const right = document.createElement("span");
+    right.className = "h";
+    right.textContent = fmtH(f.heightCells);
+    li.append(left, right);
+    ul.append(li);
+  }
+  body.append(ul);
+
+  if (importPlan.warnings.length) {
+    const wl = document.createElement("ul");
+    wl.className = "warnList";
+    for (const w of importPlan.warnings) {
+      const li = document.createElement("li");
+      li.textContent = w;
+      wl.append(li);
+    }
+    body.append(wl);
+  }
+
+  const align = document.createElement("p");
+  align.className = "note";
+  align.textContent = importPlan.target
+    ? `Walls will be aligned to "${importPlan.target.name}".`
+    : "Select the map image on the scene first - the walls are placed "
+      + "relative to its top-left corner, so without it there is nothing "
+      + "to line them up with.";
+  body.append(align);
+
+  const go = document.createElement("button");
+  go.textContent = `Import ${importPlan.floors.length} floor(s) as layers`;
+  go.disabled = !importPlan.target || !importPlan.floors.length;
+  go.addEventListener("click", () => void runImport());
+  body.append(go);
+}
+
+async function onFilesChosen(files) {
+  if (!files.length) { importPlan = null; renderImport(); return; }
+  const parsed = [];
+  const errors = [];
+  for (const f of files) {
+    try {
+      parsed.push({ name: f.name, doc: parseUvtt(await f.text(), f.name) });
+    } catch (e) {
+      errors.push(e instanceof UvttError ? e.message : `${f.name}: ${e.message}`);
+    }
+  }
+  pendingFiles = parsed;
+  pendingErrors = errors;
+  await rebuildPlan();
+}
+
+let pendingFiles = [];
+let pendingErrors = [];
+
+/* The alignment target: whatever the GM has selected, falling back to the
+ * one map-layer item if the scene has exactly one. Its bounds give the
+ * top-left corner the import is placed against, and its width gives a
+ * scale check -- a map dropped in at the wrong zoom is the other way an
+ * import silently lands in the wrong place. */
+async function findAlignTarget(doc) {
+  let candidates = [];
+  try {
+    if (selItems.length === 1) candidates = selItems;
+    else {
+      const maps = await OBR.scene.items.getItems((it) => it.layer === "MAP");
+      if (maps.length === 1) candidates = maps;
+    }
+    if (!candidates.length) return null;
+    const target = candidates[0];
+    const bounds = await OBR.scene.items.getItemBounds([target.id]);
+    const dpi = await OBR.scene.grid.getDpi();
+    const expected = doc.sizeCells.x * dpi;
+    const ratio = expected > 0 ? bounds.width / expected : 1;
+    return { id: target.id, name: target.name || "the map",
+             offset: { x: bounds.min.x, y: bounds.min.y }, dpi, ratio };
+  } catch {
+    return null;
+  }
+}
+
+async function rebuildPlan() {
+  if (!pendingFiles.length) { importPlan = null; renderImport(); return; }
+  const target = await findAlignTarget(pendingFiles[0].doc);
+  const plan = planImport(pendingFiles, {
+    storeyHeightCells: importStorey,
+    maxHeightCells: maxUsefulHeightCells(cfg),
+  });
+  plan.warnings = [...pendingErrors, ...plan.warnings];
+  if (target && (target.ratio < 0.98 || target.ratio > 1.02)) {
+    plan.warnings.push(
+      `"${target.name}" is ${Math.round(target.ratio * 100)}% of the size this `
+      + `export expects, so the walls will not sit on it correctly. Resize the `
+      + `map so one grid cell on it matches one grid cell in the scene.`);
+  }
+  plan.target = target;
+  importPlan = plan;
+  renderImport();
+}
+
+async function runImport() {
+  if (!importPlan || !importPlan.target) return;
+  const { target, floors } = importPlan;
+  setStatus(`Importing ${floors.length} floor(s)...`);
+  try {
+    // Replace, don't accumulate: a second import of the same map must not
+    // leave the first import's walls behind, and must leave walls the GM
+    // drew by hand completely alone. The stamp is what tells them apart.
+    const existing = await OBR.scene.items.getItems(
+      (it) => !!(it.metadata && it.metadata[WALL_KEY]));
+    if (existing.length) await OBR.scene.items.deleteItems(existing.map((it) => it.id));
+
+    const toAdd = [];
+    floors.forEach((f, slot) => {
+      const s = toScene(f.doc, { dpi: target.dpi, offset: target.offset });
+      // Both kinds of occluder become walls: line_of_sight is the
+      // building, objects_line_of_sight is furniture that blocks sight.
+      // They differ for the parallax silhouette later, so the stamp
+      // records which is which rather than merging them now.
+      const add = (lines, kind) => {
+        for (const points of lines) {
+          toAdd.push(
+            buildWall()
+              .points(points)
+              .doubleSided(true)
+              .blocking(true)
+              .name(`${f.label} ${kind}`)
+              .metadata({ [WALL_KEY]: { layer: slot, source: f.name, kind } })
+              .build());
+        }
+      };
+      add(s.walls, "wall");
+      add(s.objectWalls, "object");
+    });
+    if (toAdd.length) await OBR.scene.items.addItems(toAdd);
+
+    const byLayer = new Map();
+    for (const it of toAdd) byLayer.set(it.metadata[WALL_KEY].layer,
+      [...(byLayer.get(it.metadata[WALL_KEY].layer) || []), it.id]);
+
+    await saveConfig((c) => {
+      floors.forEach((f, slot) => {
+        c.layers[slot] = {
+          ...c.layers[slot],
+          label: f.label,
+          heightCells: f.heightCells,
+          // The ground floor is not a layer that hides anything: it IS
+          // the map. Only the storeys above it occlude what is below.
+          hidesBelow: f.heightCells > 0,
+          enabled: true,
+          wallItemIds: byLayer.get(slot) || [],
+        };
+      });
+    });
+    setStatus(`Imported ${floors.length} floor(s) and ${toAdd.length} wall(s).`);
+    importPlan = null;
+    pendingFiles = [];
+    renderAll();
+  } catch (e) {
+    setStatus(`Import failed: ${e.message}`, "bad");
+  }
+}
+
+/* HANDOFF 6.2: one toggle per slot, always visible, no scrolling. Slots
+ * with no height yet are still shown -- as dimmed "unused" buttons -- so
+ * the strip never changes width or reflows as layers are configured, and
+ * so there is an obvious place to click to add one. */
+function renderStrip() {
+  const strip = $("layerStrip");
+  strip.innerHTML = "";
+  cfg.layers.forEach((l, i) => {
+    const b = document.createElement("button");
+    const used = isConfigured(l);
+    b.className = used ? (l.enabled ? "on" : "") : "empty";
+    b.disabled = !sceneReady;
+    b.title = used
+      ? `${l.label} at ${fmtH(l.heightCells)} - click to ${l.enabled ? "hide" : "show"}`
+      : "No height set for this slot yet - click to set one up";
+    b.innerHTML = `<span class="nm"></span><span class="ht"></span>`;
+    b.querySelector(".nm").textContent = used ? l.label : "unused";
+    b.querySelector(".ht").textContent = used ? fmtH(l.heightCells).replace(" cells", "").replace(" cell", "") : "+";
+    b.addEventListener("click", () => {
+      if (!used) {
+        // Nothing to toggle yet: send them where a height is set, rather
+        // than silently doing nothing or inventing a default height.
+        $("layerBody").closest("details").open = true;
+        const inp = $(`h${i}`);
+        if (inp) { inp.focus(); inp.select(); }
+        return;
+      }
+      saveConfig((c) => { c.layers[i].enabled = !c.layers[i].enabled; });
+    });
+    strip.appendChild(b);
+  });
+  const on = cfg.layers.filter((l) => isConfigured(l) && l.enabled).length;
+  const total = cfg.layers.filter(isConfigured).length;
+  $("stripHint").textContent = !sceneReady ? "Open a scene to configure height layers."
+    : total === 0 ? "No height layers yet - open Layer settings to add one."
+    : `${on} of ${total} layer${total === 1 ? "" : "s"} shown.`;
+}
+
+function stepper(value, onSet, { min = 0, max = HEIGHT_MAX, step = HEIGHT_STEP,
+                                 placeholder = "unused" } = {}) {
+  const wrap = document.createElement("div");
+  wrap.className = "step";
+  const dec = document.createElement("button");
+  const inc = document.createElement("button");
+  const inp = document.createElement("input");
+  dec.textContent = "-"; inc.textContent = "+";
+  inp.type = "number"; inp.step = String(step); inp.min = String(min);
+  inp.max = String(max); inp.placeholder = placeholder;
+  inp.value = value === null ? "" : String(value);
+  const bump = (d) => {
+    const base = value === null ? 0 : value;
+    onSet(Math.min(max, Math.max(min, snapHeight(base + d * step))));
+  };
+  dec.addEventListener("click", () => bump(-1));
+  inc.addEventListener("click", () => bump(+1));
+  // 'change', not 'input': a scene write per keystroke would be both a
+  // write storm and a fight with the other tab's view of the same key.
+  inp.addEventListener("change", () => {
+    onSet(inp.value.trim() === "" ? null : snapHeight(inp.value));
+  });
+  wrap.append(dec, inp, inc);
+  return wrap;
+}
+
+function renderLayers() {
+  const body = $("layerBody");
+  body.innerHTML = "";
+  if (!sceneReady) {
+    body.innerHTML = `<p class="note">No scene is open.</p>`;
+    return;
+  }
+  cfg.layers.forEach((l, i) => {
+    const d = document.createElement("div");
+    d.className = "layer" + (isConfigured(l) && l.enabled ? "" : " off");
+
+    const r1 = document.createElement("div");
+    r1.className = "row";
+    /* The slot number is shown, not just the name, because HANDOFF 6.7.1
+     * asks the GM to keep a parallel numbering in Smoke & Spectre's own
+     * elevation layers -- and a number you are asked to mirror has to be
+     * visible to mirror it. */
+    const slot = document.createElement("span");
+    slot.className = "slotNo";
+    slot.textContent = String(i + 1);
+    slot.title = `Layer slot ${i + 1}`;
+    const name = document.createElement("input");
+    name.type = "text"; name.value = l.label; name.className = "grow";
+    name.setAttribute("aria-label", `Name of layer ${i + 1}`);
+    name.addEventListener("change", () =>
+      saveConfig((c) => { c.layers[i].label = name.value.trim() || `Layer ${i + 1}`; }));
+    const cap = maxUsefulHeightCells(cfg);
+    const st = stepper(l.heightCells, (v) =>
+      saveConfig((c) => { c.layers[i].heightCells = v; }), { max: cap });
+    st.querySelector("input").id = `h${i}`;
+    r1.append(slot, name, st);
+
+    const r2 = document.createElement("div");
+    r2.className = "row";
+    r2.append(
+      check(`Hides what is below it`, l.hidesBelow, (v) =>
+        saveConfig((c) => { c.layers[i].hidesBelow = v; })),
+    );
+    const r3 = document.createElement("div");
+    r3.className = "row";
+    r3.append(
+      check(`Blocks vision for the layer below`, l.blocksVisionBelow, (v) =>
+        saveConfig((c) => { c.layers[i].blocksVisionBelow = v; })),
+    );
+
+    d.append(r1, r2, r3);
+    /* The displacement factor is h/(H-h), so it runs away as a layer
+     * approaches the projector. At a ceiling mount no realistic layer
+     * gets near it; at the 50cm pinhole this table uses, the ceiling is
+     * about five cells and a GM typing 8 would get a smear rather than a
+     * roof. Saying so costs one line and is the difference between a
+     * constraint and a mystery. */
+    if (isConfigured(l)) {
+      const f = displacementFactor(cfg, l.heightCells);
+      const p = document.createElement("p");
+      p.className = "note";
+      if (l.heightCells > maxUsefulHeightCells(cfg)) {
+        p.className = "note warnText";
+        p.textContent = `Too tall for a projector ${cfg.projector.heightCm} cm up: `
+          + `this layer would shift by ${Math.round(f * 100)}% of its distance `
+          + `from the centre of the projected image. Lower it, or raise the `
+          + `projector height under Viewpoint & projector.`;
+      } else {
+        p.textContent = `Shifts outward by ${Math.round(f * 100)}% of its `
+          + `distance from the centre of the projected image.`;
+      }
+      d.append(p);
+    }
+    if (!isConfigured(l)) {
+      const p = document.createElement("p");
+      p.className = "note";
+      p.textContent = "Set a height to turn this slot into a layer.";
+      d.append(p);
+    }
+    body.append(d);
+  });
+  const note = document.createElement("p");
+  note.className = "note";
+  note.textContent = "Heights are in map grid cells, in steps of 0.5. "
+    + "They are a property of the map, not of your physical token bases.";
+  body.append(note);
+
+  /* HANDOFF 6.7: be honest in the UI about what the walls do and do not
+   * reach, rather than implying a cooperation that does not exist. Native
+   * Wall items are a real, standards-based answer for anything that reads
+   * Owlbear's own walls; Smoke & Spectre keeps its elevation layers in a
+   * private model with no public API, so that one is a "set it there
+   * too", and saying so here is cheaper than the GM discovering it mid
+   * session. */
+  const interop = document.createElement("p");
+  interop.className = "note";
+  interop.textContent = "Walls made here are native Owlbear walls, so any "
+    + "vision system that reads those will use them. This does not control "
+    + "Smoke & Spectre's own elevation layers - if you use it, set the "
+    + "matching layer number there too.";
+  body.append(interop);
+
+  const hc = document.createElement("p");
+  hc.className = "note"; hc.id = "hiddenCount";
+  body.append(hc);
+  renderHiddenCount();
+
+  const btn = document.createElement("button");
+  btn.textContent = "Show everything";
+  btn.title = "Switch every layer off and bring back anything this "
+    + "extension has hidden. Items you hid yourself stay hidden.";
+  btn.addEventListener("click", () => void showEverything());
+  body.append(btn);
+}
+
+function renderHiddenCount() {
+  const el = $("hiddenCount");
+  if (!el) return;
+  el.textContent = role !== "GM"
+    ? "Layer visibility is applied by the GM's client."
+    : hiddenCount > 0
+      ? `${hiddenCount} item${hiddenCount === 1 ? " is" : "s are"} currently hidden by a layer.`
+      : "No items are currently hidden by a layer.";
+}
+
+function check(label, value, onSet) {
+  const w = document.createElement("label");
+  w.className = "chk grow";
+  const c = document.createElement("input");
+  c.type = "checkbox"; c.checked = value;
+  c.addEventListener("change", () => onSet(c.checked));
+  w.append(c, document.createTextNode(label));
+  return w;
+}
+
+/* HANDOFF 6.6. Metadata only -- this never moves anything. The quick
+ * buttons are generated from the configured layers so that the common
+ * case ("put this mini on the balcony") is one click, while the stepper
+ * still allows a height that matches no layer at all, which the save
+ * format explicitly permits. */
+function renderSelection() {
+  const body = $("selBody");
+  const badge = $("selBadge");
+  body.innerHTML = "";
+  if (!sceneReady) { badge.textContent = ""; body.innerHTML = `<p class="note">No scene is open.</p>`; return; }
+  if (!selItems.length) {
+    badge.textContent = "nothing selected";
+    body.innerHTML = `<p class="note">Select one or more items on the map, `
+      + `or right-click an item and choose "Set height".</p>`;
+    return;
+  }
+  const heights = [...new Set(selItems.map(itemHeight))];
+  const mixed = heights.length > 1;
+  badge.textContent = selItems.length === 1
+    ? (selItems[0].name || "1 item")
+    : `${selItems.length} items`;
+
+  const r = document.createElement("div");
+  r.className = "row";
+  const lab = document.createElement("label");
+  lab.className = "grow";
+  lab.textContent = mixed ? "Mixed heights" : `Height: ${fmtH(heights[0])}`;
+  r.append(lab, stepper(mixed ? null : heights[0],
+    (v) => setItemHeights(selection, v === null ? 0 : v), { placeholder: "mixed" }));
+  body.append(r);
+
+  const q = document.createElement("div");
+  q.className = "quick";
+  const g = document.createElement("button");
+  g.textContent = "Ground";
+  g.addEventListener("click", () => setItemHeights(selection, 0));
+  q.append(g);
+  cfg.layers.forEach((l) => {
+    if (!isConfigured(l)) return;
+    const b = document.createElement("button");
+    b.textContent = `${l.label} (${fmtH(l.heightCells)})`;
+    b.addEventListener("click", () => setItemHeights(selection, l.heightCells));
+    q.append(b);
+  });
+  body.append(q);
+}
+
+function renderProjector() {
+  const body = $("projBody");
+  body.innerHTML = "";
+  if (!sceneReady) { body.innerHTML = `<p class="note">No scene is open.</p>`; return; }
+
+  const numRow = (labelText, value, min, max, step, onSet) => {
+    const r = document.createElement("div");
+    r.className = "row";
+    const lab = document.createElement("label");
+    lab.className = "grow";
+    lab.textContent = labelText;
+    const inp = document.createElement("input");
+    inp.type = "number";
+    inp.min = String(min); inp.max = String(max); inp.step = String(step);
+    inp.value = String(value);
+    inp.addEventListener("change", () => {
+      const v = parseFloat(inp.value);
+      if (v > 0) onSet(v); else inp.value = String(value);
+    });
+    r.append(lab, inp);
+    body.append(r);
+  };
+
+  numRow("Projector height above the tabletop (cm)",
+         cfg.projector.heightCm, 5, 500, 1,
+         (v) => saveConfig((c) => { c.projector.heightCm = v; }));
+  numRow("One grid cell measured on the table (mm)",
+         cfg.projector.cellMm, 1, 500, 1,
+         (v) => saveConfig((c) => { c.projector.cellMm = v; }));
+
+  const H = viewpointHeightCells(cfg);
+  const cap = maxUsefulHeightCells(cfg);
+  const n1 = document.createElement("p");
+  n1.className = "note";
+  // These two numbers are the whole reason the cell size is asked for:
+  // centimetres above the table mean nothing to a layer measured in
+  // cells until they are divided by each other.
+  n1.textContent = H === null
+    ? "Enter both numbers to see how tall a layer can usefully be."
+    : `That puts the projector ${H.toFixed(1)} grid cells above the map, so `
+      + `layers up to about ${cap} cells will read as height. Taller ones `
+      + `shift further than they sit from the centre and smear.`;
+  body.append(n1);
+
+  /* How the projector is fed decides where the parallax radiates from,
+   * and the arrangements are genuinely different systems rather than a
+   * preference -- see PROJECTOR_SOURCES in config.mjs. */
+  const srcRow = document.createElement("div");
+  srcRow.className = "row";
+  const sel = document.createElement("select");
+  for (const [value, label] of [
+    ["synced", "A projector client following this view (Sync View)"],
+    ["viewport", "The projector shows this screen directly"],
+    ["manual", "A fixed area of the map I pin myself"],
+  ]) {
+    const o = document.createElement("option");
+    o.value = value; o.textContent = label;
+    o.selected = cfg.projector.source === value;
+    sel.append(o);
+  }
+  sel.addEventListener("change", () =>
+    saveConfig((c) => { c.projector.source = sel.value; }));
+  srcRow.append(sel);
+  body.append(srcRow);
+
+  const srcNote = document.createElement("p");
+  srcNote.className = "note";
+  srcNote.textContent = {
+    synced: "The projector is joined to the room as a player and follows "
+      + "this view through Owlbear's Sync View. While sync is on the "
+      + "projected area is simply this view; while it is off, it is "
+      + "wherever the projector was last left, which the token tracker "
+      + "extension records.",
+    viewport: "No second Owlbear client: the projector shows this screen "
+      + "directly, so the projected area is always this view. Run the "
+      + "browser fullscreen, or the middle of the view is not the middle "
+      + "of the projected image.",
+    manual: "Pin the area the projector covers once, and the parallax "
+      + "centres on it no matter where you pan.",
+  }[cfg.projector.source];
+  body.append(srcNote);
+
+  if (cfg.projector.source === "synced") {
+    const sv = document.createElement("p");
+    sv.className = syncActive ? "note" : "note warnText";
+    sv.textContent = syncActive
+      ? "Sync View is on: the projector is showing this view."
+      : "Sync View is off, so the projector is parked where it was last "
+        + "left and this view no longer says anything about it.";
+    body.append(sv);
+  }
+
+  const n2 = document.createElement("p");
+  n2.className = "note";
+  /* The nadir -- the point the parallax radiates from -- is the centre of
+   * the projected rectangle, so it needs no calibration of its own and
+   * moves with the projector view automatically. Degrading gracefully
+   * (HANDOFF 4.2) means saying plainly when that rectangle is not known
+   * yet, rather than failing or inventing one. */
+  const rect = effectiveRect(cfg, rects());
+  const nadir = nadirScene(cfg, rects());
+  const from = {
+    viewport: "this view",
+    "synced-live": "this view, which the projector is following",
+    "synced-parked": "where the projector was parked",
+    manual: "the area you pinned",
+  }[rect ? rect.source : ""];
+  n2.textContent = rect
+    ? `Projected area, from ${from}: ${Math.round(rect.w)} x `
+      + `${Math.round(rect.h)} scene units at (${Math.round(rect.x)}, `
+      + `${Math.round(rect.y)}). The parallax radiates from its centre, `
+      + `(${Math.round(nadir.x)}, ${Math.round(nadir.y)}).`
+    : {
+        viewport: "This view could not be measured yet.",
+        synced: syncActive
+          ? "This view could not be measured yet."
+          : "Sync View is off and the token tracker has not recorded where "
+            + "the projector was left. Switch Sync View on once and it "
+            + "resolves itself. Nothing here needs it until the parallax "
+            + "effect is built.",
+        manual: "No area pinned yet.",
+      }[cfg.projector.source];
+  body.append(n2);
+
+  const btnRow = document.createElement("div");
+  btnRow.className = "row";
+  if (cfg.projector.source === "viewport"
+      || (cfg.projector.source === "synced" && syncActive)) {
+    /* There is no viewport change event in the SDK -- getPosition and
+     * friends are pull-only -- so this readout cannot update itself as
+     * you pan without polling, which HANDOFF 4.3 rules out. A button is
+     * the honest version: the number is a snapshot, and it says so. */
+    const re = document.createElement("button");
+    re.textContent = "Re-measure this view";
+    re.addEventListener("click", () => void refreshViewportRect());
+    btnRow.append(re);
+  }
+  if (cfg.projector.source === "manual") {
+    const pin = document.createElement("button");
+    pin.textContent = "Pin the current view";
+    pin.addEventListener("click", async () => {
+      const r = await readViewportRect();
+      if (!r) { setStatus("This view could not be measured.", "warn"); return; }
+      await saveConfig((c) => { c.projector.manualRect = r; });
+      setStatus("Pinned the projected area to this view.");
+    });
+    btnRow.append(pin);
+  }
+  if (btnRow.children.length) body.append(btnRow);
+}
+
+function setStatus(text, cls = "") {
+  const el = $("status");
+  el.textContent = text;
+  el.className = `status ${cls}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Context menu (HANDOFF 6.6)                                          */
+/* ------------------------------------------------------------------ */
+const MENU_ID = "com.candlewickstudio.heightlayers/set-height";
+const asset = (f) => new URL(f, window.location.href).href;
+
+async function installContextMenu() {
+  try {
+    await OBR.contextMenu.create({
+      id: MENU_ID,
+      icons: [{
+        icon: asset("icon.svg"),
+        label: "Set height",
+        // Only things that can meaningfully stand on a floor. Notably not
+        // FOG, GRID or MAP: a height on those would be stored happily and
+        // mean nothing.
+        filter: { every: [{ key: "layer", operator: "!=", value: "MAP" }] },
+      }],
+      embed: { url: asset("height-menu.html"), height: 96 },
+    });
+  } catch (e) {
+    // A missing context menu is a degraded panel, not a broken one: every
+    // height can still be set from the selection section.
+    console.warn("Height Layers: could not add the context menu", e);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Wiring                                                              */
+/* ------------------------------------------------------------------ */
+let unsubMeta = null;
+let unsubItems = null;
+
+async function onSceneReady(ready) {
+  sceneReady = ready;
+  if (unsubMeta) { unsubMeta(); unsubMeta = null; }
+  if (unsubItems) { unsubItems(); unsubItems = null; }
+  if (!ready) {
+    allItems = [];
+    lastSignature = null;
+    cfg = defaultConfig();
+    trackerRect = null;
+    selItems = [];
+    renderAll();
+    setStatus("No scene is open.", "warn");
+    return;
+  }
+  try {
+    adoptMetadata(await OBR.scene.getMetadata());
+    // Two tabs, or two machines, editing the same scene: this is what
+    // makes the second one notice. It is also what makes this panel
+    // correct after another client changes a layer, with no polling.
+    unsubMeta = OBR.scene.onMetadataChange(adoptMetadata);
+    if (unsubItems) { unsubItems(); unsubItems = null; }
+    unsubItems = OBR.scene.items.onChange(onItemsChanged);
+    void refreshViewportRect();
+    onItemsChanged(await OBR.scene.items.getItems());
+    await refreshSelection();
+    setStatus(`Ready. ${role === "GM" ? "" : "Some changes may need GM permissions."}`.trim());
+  } catch (e) {
+    setStatus(`Could not read the scene: ${e.message}`, "bad");
+  }
+}
+
+OBR.onReady(async () => {
+  try {
+    role = await OBR.player.getRole();
+  } catch { /* role is only used for a hint */ }
+
+  OBR.player.onChange((p) => {
+    // Sync first, and from the payload: the selection check below returns
+    // early when nothing was selected, which would otherwise swallow
+    // every sync change that did not also change the selection.
+    syncMine = Boolean(p && p.syncView);
+    onSyncFlagsChanged();
+    const next = (p && p.selection) || [];
+    const same = next.length === selection.length
+      && next.every((id, i) => id === selection[i]);
+    if (same) return;          // the player event fires for colour, name,
+    selection = next;          // cursor and more; only selection matters here
+    refreshSelection();
+  });
+
+  watchSyncView();
+  OBR.scene.onReadyChange(onSceneReady);
+  await onSceneReady(await OBR.scene.isReady());
+  await installContextMenu();
+  try {
+    selection = (await OBR.player.getSelection()) || [];
+    await refreshSelection();
+  } catch { /* nothing selected */ }
+});

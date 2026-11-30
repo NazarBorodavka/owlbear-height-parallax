@@ -1,0 +1,66 @@
+# Publishes the extension to GitHub Pages so Owlbear Rodeo can load it
+# over https, which it requires for anything that is not localhost.
+#
+# The manifest is rewritten at build time rather than committed with a
+# hardcoded URL: Owlbear joins a manifest's icon and popover to the ORIGIN
+# it fetched the manifest from, not to the folder the manifest sits in, so
+# on a project site (https://<user>.github.io/<repo>/) those entries must
+# carry the repo prefix. tools/build-manifest.mjs takes the base URL that
+# configure-pages reports, so this works under any account or repo name
+# without anything to keep in sync by hand.
+name: Deploy extension to Pages
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Never let two deploys race; always finish the newest.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # The pure logic: the parallax formulas, the save format, the
+      # visibility rule and the Dungeon Alchemist import. The panel smoke
+      # test needs a browser and is not run here.
+      - run: node --test lib/ extension/
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/configure-pages@v5
+        id: pages
+      - name: Build the extension with absolute manifest URLs
+        run: node tools/build-manifest.mjs "${{ steps.pages.outputs.base_url }}" dist
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - uses: actions/deploy-pages@v4
+        id: deployment
+      - name: Say what to paste into Owlbear
+        run: |
+          echo "### Add this to Owlbear Rodeo" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          echo "${{ steps.pages.outputs.base_url }}/manifest.json" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY

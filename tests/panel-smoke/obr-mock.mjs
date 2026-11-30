@@ -1,0 +1,170 @@
+/* A stand-in for @owlbear-rodeo/sdk, just complete enough to run the real
+ * panel against. It is loaded in place of the CDN module by an import map
+ * in index.html, so extension/main.js is exercised UNMODIFIED -- the
+ * point of the exercise is to test the shipped file, not a copy of it.
+ *
+ * It also records things the real SDK would not tell us but which
+ * HANDOFF 4 makes rules: every metadata key ever written, and every item
+ * field an update actually changed. The harness asserts on those, which
+ * turns "we promise we never write item.position" into something a
+ * machine checks.
+ */
+const listeners = { meta: [], player: [], ready: [], items: [], party: [] };
+
+export const spy = {
+  metadataWrites: [],        // every key passed to scene.setMetadata
+  itemFieldWrites: new Set(), // every item field an update actually changed
+  contextMenus: [],
+};
+
+const store = { metadata: {}, items: new Map(), selection: [], ready: true,
+                dpi: 150,
+                // 1600x900 px of screen at half zoom = 3200x1800 scene
+                // units, with the top-left of the view at scene (400, 300).
+                viewport: { w: 1600, h: 900, x: 400, y: 300, scale: 2 },
+                syncMine: false, syncOthers: false };
+export const mock = {
+  store,
+  seedMetadata(m) { Object.assign(store.metadata, m); },
+  seedItem(it) { store.items.set(it.id, it); },
+  setSelection(ids) {
+    store.selection = ids;
+    for (const cb of listeners.player) cb(playerPayload());
+  },
+  /* Sync View, the thing that decides whether the projector is following
+   * this view or parked. `mine` is this client broadcasting; `others` is
+   * another client in the party doing so -- they are separate because
+   * OBR.party excludes the local client, which is the bug HANDOFF 4.6
+   * warns about. */
+  setSyncView({ mine = store.syncMine, others = store.syncOthers } = {}) {
+    store.syncMine = mine;
+    store.syncOthers = others;
+    for (const cb of listeners.player) cb(playerPayload());
+    for (const cb of listeners.party) cb(partyPayload());
+  },
+  setViewport(v) { Object.assign(store.viewport, v); },
+  /* A second listener on scene metadata stands in for the same scene open
+   * in another tab: the SDK broadcasts metadata changes to every client,
+   * so anything that reaches this listener would reach that tab. */
+  watchAsOtherTab(cb) { listeners.meta.push(cb); },
+};
+
+const clone = (v) => JSON.parse(JSON.stringify(v));
+
+/* The SDK's item builders, as plain chainable stubs. Only enough of
+ * GenericItemBuilder to let the importer build a Wall the way it really
+ * does, so a typo'd method name fails here rather than in a live scene. */
+function builder(base) {
+  const item = { id: `mock-${Math.random().toString(36).slice(2)}`,
+                 position: { x: 0, y: 0 }, rotation: 0, scale: { x: 1, y: 1 },
+                 visible: true, locked: false, metadata: {}, ...base };
+  const b = {};
+  for (const k of ["name", "description", "zIndex", "locked", "metadata",
+                   "position", "rotation", "scale", "visible", "layer",
+                   "attachedTo", "id", "points", "doubleSided", "blocking",
+                   "disableHit", "disableAutoZIndex"]) {
+    b[k] = (v) => { item[k] = v; return b; };
+  }
+  b.build = () => item;
+  return b;
+}
+export const buildWall = () => builder({ type: "WALL", layer: "FOG" });
+export const buildLight = () => builder({ type: "LIGHT", layer: "LIGHT" });
+
+const playerPayload = () => ({ id: "me", selection: store.selection.slice(),
+                               syncView: store.syncMine });
+const partyPayload = () => (store.syncOthers
+  ? [{ id: "projector", syncView: true }] : [{ id: "projector", syncView: false }]);
+
+const OBR = {
+  onReady(cb) { setTimeout(cb, 0); },
+  player: {
+    async getRole() { return "GM"; },
+    async getSelection() { return store.selection.slice(); },
+    async getSyncView() { return store.syncMine; },
+    onChange(cb) { listeners.player.push(cb); return () => {}; },
+  },
+  party: {
+    async getPlayers() { return partyPayload(); },
+    onChange(cb) { listeners.party.push(cb); return () => {}; },
+  },
+  /* The viewport, as a screen-cast setup actually uses it: a window of
+   * known size whose corners convert to scene coordinates. Note there is
+   * no onChange -- the real SDK has none either, which is exactly why the
+   * panel offers a re-measure button instead of a live readout. */
+  viewport: {
+    async getWidth() { return store.viewport.w; },
+    async getHeight() { return store.viewport.h; },
+    async inverseTransformPoint(p) {
+      return { x: store.viewport.x + p.x * store.viewport.scale,
+               y: store.viewport.y + p.y * store.viewport.scale };
+    },
+    async transformPoint(p) {
+      return { x: (p.x - store.viewport.x) / store.viewport.scale,
+               y: (p.y - store.viewport.y) / store.viewport.scale };
+    },
+  },
+  contextMenu: {
+    async create(m) { spy.contextMenus.push(m); },
+    async remove() {},
+  },
+  scene: {
+    async isReady() { return store.ready; },
+    onReadyChange(cb) { listeners.ready.push(cb); return () => {}; },
+    async getMetadata() { return clone(store.metadata); },
+    async setMetadata(update) {
+      spy.metadataWrites.push(...Object.keys(update));
+      Object.assign(store.metadata, clone(update));
+      const snap = clone(store.metadata);
+      for (const cb of listeners.meta) cb(snap);
+    },
+    onMetadataChange(cb) {
+      listeners.meta.push(cb);
+      return () => { listeners.meta = listeners.meta.filter((f) => f !== cb); };
+    },
+    grid: {
+      async getDpi() { return store.dpi; },
+      async getScale() { return { parsed: { multiplier: 5, unit: "ft", digits: 0 } }; },
+      onChange() { return () => {}; },
+    },
+    items: {
+      async addItems(items) {
+        for (const it of items) store.items.set(it.id, clone(it));
+        for (const cb of listeners.items) cb([...store.items.values()]);
+      },
+      async deleteItems(ids) {
+        for (const id of ids) store.items.delete(id);
+        for (const cb of listeners.items) cb([...store.items.values()]);
+      },
+      /* Real getItemBounds measures the rendered item. The mock reads a
+       * _bounds the test seeded, because what the importer does with the
+       * numbers is the part worth testing, not how Owlbear derives them. */
+      async getItemBounds(ids) {
+        const it = store.items.get(ids[0]);
+        return (it && it._bounds) || { min: { x: 0, y: 0 }, max: { x: 0, y: 0 },
+                                       width: 0, height: 0, center: { x: 0, y: 0 } };
+      },
+      async getItems(filter) {
+        const all = [...store.items.values()].map(clone);
+        return typeof filter === "function" ? all.filter(filter) : all;
+      },
+      async updateItems(idsOrItems, update) {
+        const ids = idsOrItems.map((x) => (typeof x === "string" ? x : x.id));
+        const before = ids.map((id) => clone(store.items.get(id)));
+        const drafts = ids.map((id) => clone(store.items.get(id)));
+        update(drafts);
+        drafts.forEach((d, i) => {
+          for (const k of new Set([...Object.keys(d), ...Object.keys(before[i])])) {
+            if (JSON.stringify(d[k]) !== JSON.stringify(before[i][k])) {
+              spy.itemFieldWrites.add(k);
+            }
+          }
+          store.items.set(d.id, d);
+        });
+        for (const cb of listeners.items) cb([...store.items.values()]);
+      },
+      onChange(cb) { listeners.items.push(cb); return () => {}; },
+    },
+  },
+};
+export default OBR;

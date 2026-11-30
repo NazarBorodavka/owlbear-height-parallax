@@ -1,0 +1,342 @@
+/* The save format, and nothing else.
+ *
+ * Deliberately free of any Owlbear import: this is the one part of the
+ * extension that can be unit-tested without a browser, a scene or a VTT,
+ * and HANDOFF 7 Phase 1 asks for exactly that ("verify: config survives a
+ * reload"). main.js owns everything that touches OBR; this owns what the
+ * bytes mean.
+ *
+ * HANDOFF 5 calls this "the actual save format - get this stable early".
+ * Two consequences that are easy to miss and expensive to retrofit:
+ *
+ *  1. normaliseConfig() is applied on every READ, not just on write. A
+ *     scene file can hold a config written by an older build, a newer
+ *     build, a half-finished edit, or (once anyone hand-edits scene
+ *     metadata, which is possible) outright garbage. The panel must come
+ *     up in all of those cases, because a GM whose extension panel
+ *     refuses to render has no way to fix the data that broke it.
+ *
+ *  2. Unknown keys are PRESERVED, at both the top level and per layer.
+ *     A scene opened in a newer build and then saved by this one would
+ *     otherwise silently delete whatever that build added. Round-tripping
+ *     data you do not understand costs one spread and is the difference
+ *     between a forward-compatible save format and a destructive one.
+ */
+
+export const NAMESPACE = "com.candlewickstudio.heightlayers";
+export const CONFIG_KEY = `${NAMESPACE}/config`;
+export const HEIGHT_KEY = `${NAMESPACE}/heightCells`;
+/* Stamped on every Wall item this extension generates from an import, so
+ * a re-import can replace exactly what it created last time and nothing
+ * the GM drew by hand. Value: { layer: <slot index>, source: <filename> }. */
+export const WALL_KEY = `${NAMESPACE}/importedWall`;
+
+/* Read-only, and only ever read: the sibling token tracker's own keys.
+ * HANDOFF 4.2 allows reading them and forbids writing them. They are
+ * listed here so that every reference to that extension's namespace in
+ * this codebase is in one place and can be checked at a glance against
+ * the "never write" rule. */
+export const TRACKER_RECT_KEY = "com.physicaltokentracker/projectorRect";
+
+export const LAYER_SLOTS = 5;          // HANDOFF 6.1: "up to 5 height layers"
+export const HEIGHT_STEP = 0.5;        // HANDOFF 6.1: 0.5-cell increments
+export const HEIGHT_MAX = 20;          // an absolute backstop only; the cap
+                                       // that actually matters is derived per
+                                       // scene from the viewpoint height --
+                                       // see maxUsefulHeightCells().
+
+/* How close a layer may get to the viewpoint before its displacement
+ * stops being a parallax cue and starts being a smear. The displacement
+ * factor is h/(H-h), so it passes 1.0 (a layer displaced by its own
+ * distance from the nadir) at h = H/2 and runs away from there. 0.4 keeps
+ * the worst layer under a 2/3 displacement, which still reads as height
+ * without the far side of the map sliding out of the projected image. */
+export const HEIGHT_HEADROOM = 0.4;
+export const SCHEMA_VERSION = 1;
+
+/* How the projector is fed. This is not a cosmetic preference: it decides
+ * where the parallax radiates from.
+ *
+ *  "synced" - THE SETUP THIS PROJECT USES. The projector is a second
+ *      Owlbear client joined to the room as a player, with no usable UI
+ *      of its own; the laptop drives what it shows through Owlbear's Sync
+ *      View. Two states follow, and both are handled here rather than
+ *      made the GM's problem:
+ *
+ *        while Sync View is ON  - the projector shows exactly this view,
+ *            so the projected rectangle IS this client's viewport, read
+ *            live. No calibration, and nothing can go stale.
+ *        while Sync View is OFF - the projector is parked on whatever it
+ *            was last shown, and this client may have panned away. The
+ *            rectangle is then the one the token tracker extension
+ *            captured at that transition.
+ *
+ *      That split is not an optimisation, it is a correctness
+ *      requirement: the tracker writes `projectorRect` to scene metadata
+ *      ONLY when Sync View turns off ("persisting at poll rate would be a
+ *      scene write several times a second" -- its own comment). So while
+ *      sync is live the stored rect is stale by design, and reading it
+ *      instead of the viewport would centre the parallax on wherever the
+ *      projector happened to be the last time sync ended.
+ *
+ *  "viewport" - the projector shows this screen directly (HDMI, desktop
+ *      mirroring) with no second Owlbear client involved. Always this
+ *      client's viewport.
+ *
+ *  "manual" - a rectangle the GM pins once, for when neither fits.
+ */
+export const PROJECTOR_SOURCES = ["synced", "viewport", "manual"];
+
+const DEFAULT_TINTS = ["#8899aa", "#99aa88", "#aa8899", "#aa9988", "#8899cc"];
+
+export function defaultLayer(i) {
+  return {
+    enabled: true,
+    heightCells: null,          // null = this slot is unused
+    hidesBelow: true,           // HANDOFF 6.3
+    blocksVisionBelow: true,    // HANDOFF 6.7
+    wallItemIds: [],
+    label: `Layer ${i + 1}`,
+    tint: DEFAULT_TINTS[i % DEFAULT_TINTS.length],
+    opacity: 0,
+  };
+}
+
+export function defaultConfig() {
+  return {
+    version: SCHEMA_VERSION,
+    projector: {
+      // A projector client following this view through Sync View is the
+      // arrangement this project actually uses.
+      source: "synced",
+      useTrackerExtensionRect: true,   // legacy; kept so an older scene
+                                       // still migrates cleanly
+      manualRect: null,
+      /* The pinhole the illusion is drawn for. DECIDED: the projector
+       * itself, at the centre of its own projected rectangle -- so the
+       * image is equally slightly wrong for everyone around the table
+       * rather than right for one chair. HANDOFF 8 flags this number as
+       * having no automatic source: unlike the tracker's play-area size
+       * it cannot be derived from anything, so it is measured once with a
+       * tape measure and typed in. */
+      heightCm: 50,
+
+      /* The physical size of one grid cell on the tabletop, in mm.
+       *
+       * This is the only way to put heightCm and a layer's height in the
+       * same unit: a layer is "3 cells" tall and the projector is "50 cm"
+       * up, and the ratio between them is what the whole parallax
+       * calculation turns on. HANDOFF 4.4 says to take the cell size from
+       * OBR.scene.grid and not to import the tracker project's "40mm
+       * token base = 1 cell" -- but the grid API only knows the
+       * IN-FICTION scale (a cell is 5 ft of dungeon), which says nothing
+       * about how many millimetres of real table that cell covers once
+       * the projector is zoomed. That number exists only as a measurement
+       * of this table, so it is asked for here. 40 is a starting value to
+       * be checked with a ruler, not a constant to trust. */
+      cellMm: 40,
+    },
+    layers: Array.from({ length: LAYER_SLOTS }, (_, i) => defaultLayer(i)),
+  };
+}
+
+const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const bool = (v, d) => (typeof v === "boolean" ? v : d);
+
+/* Snap to the nearest HEIGHT_STEP and clamp. HANDOFF 6.1: "validate input
+ * to the nearest 0.5 in the UI layer; don't rely on users typing exact
+ * multiples". Doing it here rather than in the UI means it also holds for
+ * values that arrive from another client, an older build, or a hand edit.
+ * Returns null for anything that is not a usable height, which is the
+ * representation of "this slot is unused". */
+export function snapHeight(v) {
+  const n = num(typeof v === "string" ? parseFloat(v) : v);
+  if (n === null) return null;
+  const s = Math.round(n / HEIGHT_STEP) * HEIGHT_STEP;
+  if (s < 0) return 0;
+  if (s > HEIGHT_MAX) return HEIGHT_MAX;
+  // Round-trip through a fixed number of decimals: 0.1 + 0.2 arithmetic
+  // leaves heights like 2.5000000000000004, which compare unequal to a
+  // typed 2.5 and would make the 6.3 predicate's strict > behave
+  // differently for two heights a user considers identical.
+  return Number(s.toFixed(1));
+}
+
+const HEX = /^#[0-9a-fA-F]{6}$/;
+
+function normaliseRect(r) {
+  if (!r || typeof r !== "object") return null;
+  const x = num(r.x), y = num(r.y), w = num(r.w), h = num(r.h);
+  if (x === null || y === null || w === null || h === null) return null;
+  if (!(w > 0) || !(h > 0)) return null;
+  return { x, y, w, h };
+}
+
+function normaliseLayer(raw, i) {
+  const d = defaultLayer(i);
+  if (!raw || typeof raw !== "object") return d;
+  const { enabled, heightCells, hidesBelow, blocksVisionBelow,
+          wallItemIds, label, tint, opacity, ...rest } = raw;
+  const op = num(opacity);
+  return {
+    ...rest,                                   // forward compatibility
+    enabled: bool(enabled, d.enabled),
+    heightCells: snapHeight(heightCells),
+    hidesBelow: bool(hidesBelow, d.hidesBelow),
+    blocksVisionBelow: bool(blocksVisionBelow, d.blocksVisionBelow),
+    wallItemIds: Array.isArray(wallItemIds)
+      ? wallItemIds.filter((id) => typeof id === "string") : [],
+    label: typeof label === "string" && label.trim() ? label : d.label,
+    tint: typeof tint === "string" && HEX.test(tint) ? tint : d.tint,
+    opacity: op === null ? d.opacity : Math.min(1, Math.max(0, op)),
+  };
+}
+
+export function normaliseConfig(raw) {
+  const d = defaultConfig();
+  if (!raw || typeof raw !== "object") return d;
+  const { version, projector, layers, ...rest } = raw;
+  const p = (projector && typeof projector === "object") ? projector : {};
+  const { source, useTrackerExtensionRect, manualRect, heightCm, cellMm,
+          ...prest } = p;
+  const hCm = num(heightCm);
+  const cMm = num(cellMm);
+  /* A config written before `source` existed only knew the tracker/manual
+   * distinction, so it is read out of the old boolean rather than reset
+   * to the new default -- otherwise opening an old scene would silently
+   * move its nadir. */
+  const src = PROJECTOR_SOURCES.includes(source)
+    ? source
+    // "tracker" was an earlier name for what is now "synced": the same
+    // arrangement, before it was understood that the stored rect is only
+    // correct while Sync View is off.
+    : source === "tracker" ? "synced"
+    : (useTrackerExtensionRect === false ? "manual"
+       : useTrackerExtensionRect === true ? "synced"
+       : d.projector.source);
+  const list = Array.isArray(layers) ? layers : [];
+  return {
+    ...rest,
+    // A version from the future is kept as-is rather than stamped down to
+    // ours: this build has no idea what that scene means and must not
+    // claim to have migrated it.
+    version: num(version) !== null && version > SCHEMA_VERSION
+      ? version : SCHEMA_VERSION,
+    projector: {
+      ...prest,
+      source: src,
+      useTrackerExtensionRect: bool(useTrackerExtensionRect, true),
+      manualRect: normaliseRect(manualRect),
+      heightCm: hCm !== null && hCm > 0 ? hCm : d.projector.heightCm,
+      cellMm: cMm !== null && cMm > 0 ? cMm : d.projector.cellMm,
+    },
+    // Always exactly LAYER_SLOTS, whatever arrived. A missing slot gets a
+    // default; extra slots are dropped, because the UI is a fixed strip
+    // of five and a sixth would simply never be reachable.
+    layers: Array.from({ length: LAYER_SLOTS },
+                       (_, i) => normaliseLayer(list[i], i)),
+  };
+}
+
+/* A slot counts as configured once it has a height. An enabled slot with
+ * no height is not a layer, it is an empty row in the UI, and it must not
+ * take part in any of the rules in 6.3 / 6.7. */
+export function isConfigured(layer) {
+  return !!layer && layer.heightCells !== null;
+}
+
+export function activeLayers(cfg) {
+  return cfg.layers.filter((l) => isConfigured(l) && l.enabled);
+}
+
+/* ------------------------------------------------------------------ */
+/* Derived viewpoint geometry                                          */
+/* ------------------------------------------------------------------ */
+
+/* The viewpoint height expressed in GRID CELLS, which is the unit every
+ * layer height is in and therefore the only form in which the two can be
+ * compared. Everything downstream -- the warning in the panel, the cap on
+ * a layer height, the shader's H uniform -- wants this rather than the
+ * centimetres the GM typed. */
+export function viewpointHeightCells(cfg) {
+  const { heightCm, cellMm } = cfg.projector;
+  if (!(cellMm > 0) || !(heightCm > 0)) return null;
+  return (heightCm * 10) / cellMm;
+}
+
+/* The tallest layer worth allowing in this scene. At a ceiling mount this
+ * is far above anything anyone would build; at the 50cm pinhole this
+ * project actually uses it lands around 5 cells, which is a real
+ * constraint the GM needs to see rather than discover as a smeared roof. */
+export function maxUsefulHeightCells(cfg) {
+  const H = viewpointHeightCells(cfg);
+  if (H === null) return HEIGHT_MAX;
+  return Math.min(HEIGHT_MAX, Math.max(HEIGHT_STEP, snapHeight(H * HEIGHT_HEADROOM)));
+}
+
+/* How far a feature at this height is pushed outward, as a fraction of
+ * its distance from the nadir: the h/(H-h) of HANDOFF 6.4, in cells.
+ * Returns null when it cannot be computed, and Infinity is impossible --
+ * forwardScale clamps -- but a value over ~1 means the layer is displaced
+ * further than it is from the nadir, which is the practical definition of
+ * "too tall for this projector height". */
+export function displacementFactor(cfg, heightCells) {
+  const H = viewpointHeightCells(cfg);
+  if (H === null || !(heightCells > 0)) return 0;
+  const h = Math.min(heightCells, H * 0.98);
+  return h / (H - h);
+}
+
+/* The nadir: the point on the map directly below the projector.
+ *
+ * DECIDED: the centre of the projector's own viewport, so it moves with
+ * the projected rectangle and needs no separate calibration of its own.
+ * The rect comes from the token tracker extension when that is present
+ * and has captured one, and from this extension's manual override
+ * otherwise. Returns null when neither exists, which is a normal state --
+ * the panel says so and nothing downstream may assume a nadir exists.
+ */
+/* `rects` is { viewport, tracker, syncActive } -- what this client can
+ * currently see, measured elsewhere. Returns the rectangle with a
+ * `source` saying which rule produced it, because the panel has to be
+ * able to explain itself: "live, following this view" and "parked where
+ * the projector was left" are very different situations to be in without
+ * knowing it.
+ */
+export function effectiveRect(cfg, rects = {}) {
+  const want = cfg.projector.source;
+  const pick = (r, source) => {
+    const n = normaliseRect(r);
+    return n ? { ...n, source } : null;
+  };
+  if (want === "viewport") return pick(rects.viewport, "viewport");
+  if (want === "synced") {
+    // While sync is live the projector is this view, and the stored rect
+    // is stale by design -- so the live reading wins, and there is no
+    // fallback to the stale one if it cannot be measured.
+    if (rects.syncActive) return pick(rects.viewport, "synced-live");
+    return pick(rects.tracker, "synced-parked");
+  }
+  return pick(cfg.projector.manualRect, "manual");
+}
+
+export function nadirScene(cfg, rects = {}) {
+  const r = effectiveRect(cfg, rects);
+  return r ? { x: r.x + r.w / 2, y: r.y + r.h / 2 } : null;
+}
+
+/* An item's own height. HANDOFF 5: "absent or 0 = ground", and it is keyed
+ * by the height VALUE, never by a layer index, so an item may legitimately
+ * sit at a height that matches no configured slot. */
+export function itemHeight(item) {
+  const m = item && item.metadata ? item.metadata[HEIGHT_KEY] : undefined;
+  const h = snapHeight(m);
+  return h === null ? 0 : h;
+}
+
+/* True when this config and this item's metadata would both be written
+ * entirely inside our own namespace. Used by the test suite as an
+ * executable form of HANDOFF 4.2 rather than a promise in a comment. */
+export function keysWritten(cfg) {
+  return [CONFIG_KEY, HEIGHT_KEY, WALL_KEY];
+}

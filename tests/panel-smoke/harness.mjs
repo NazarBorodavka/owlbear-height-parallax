@@ -1,0 +1,420 @@
+/* Drives the real panel against the mock SDK and checks the things
+ * HANDOFF 7 Phase 1 says to verify:
+ *
+ *   "Verify: config survives a reload, two browser tabs see each other's
+ *    edits (scene metadata is shared), and nothing written collides with
+ *    com.physicaltokentracker/* keys"
+ *
+ * plus the rule that outranks all of them -- that this extension never
+ * writes item.position (HANDOFF 4.1).
+ *
+ * Run it with tests/run-panel-smoke.sh, which serves the project over
+ * http (ES modules will not load from file://) and reads the result out
+ * of the DOM.
+ */
+import OBR, { mock, spy } from "./obr-mock.mjs";
+import {
+  CONFIG_KEY, HEIGHT_KEY, TRACKER_RECT_KEY, normaliseConfig,
+} from "../../extension/config.mjs";
+import { HIDDEN_KEY } from "../../extension/visibility.mjs";
+import { WALL_KEY } from "../../extension/config.mjs";
+
+const out = [];
+let failures = 0;
+
+/* An uncaught error inside the panel would otherwise show up only as a
+ * run of checks that all fail for no visible reason -- which is exactly
+ * what it did the first time this file drove the importer. */
+for (const [ev, pick] of [["error", (e) => `${e.message} @ ${e.filename}:${e.lineno}`],
+                          ["unhandledrejection", (e) => `unhandled: ${e.reason && (e.reason.stack || e.reason.message || e.reason)}`]]) {
+  window.addEventListener(ev, (e) => { failures++; out.push(`FAIL  ${pick(e)}`); flush(); });
+}
+function check(name, cond, detail = "") {
+  if (!cond) failures++;
+  out.push(`${cond ? "PASS" : "FAIL"}  ${name}${detail && !cond ? `\n        ${detail}` : ""}`);
+  flush();
+}
+function flush() {
+  const el = document.getElementById("results");
+  el.innerHTML = out.map((l) => `<span class="${l.startsWith("PASS") ? "pass" : "fail"}">${l}</span>`).join("\n")
+    + `\n\n${failures === 0 ? '<span class="pass">ALL PASS</span>' : `<span class="fail">${failures} FAILURE(S)</span>`}`;
+}
+const tick = () => new Promise((r) => setTimeout(r, 25));
+
+/* Wait for a condition rather than for a duration. Reading a file,
+ * planning an import and measuring the alignment target are all async, so
+ * any fixed sleep is either slow or flaky -- and it was flaky: one run in
+ * four looked for the Import button before the preview had rendered it. */
+async function waitFor(what, cond, ms = 4000) {
+  const t0 = Date.now();
+  for (;;) {
+    let v;
+    try { v = cond(); } catch { v = null; }
+    if (v) return v;
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+const importBody = () => document.getElementById("importBody");
+const importButton = () => [...importBody().querySelectorAll("button")]
+  .find((b) => /^Import /.test(b.textContent));
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+
+/* The panel's own markup, fetched rather than duplicated, so this test
+ * breaks if index.html and main.js stop agreeing about element ids. */
+const html = await (await fetch("../../extension/index.html")).text();
+const doc = new DOMParser().parseFromString(html, "text/html");
+for (const node of [...doc.body.children]) {
+  if (node.tagName === "SCRIPT") continue;
+  document.body.insertBefore(node, document.getElementById("results"));
+}
+
+// A scene that already contains the sibling extension's key, so any
+// clobbering of it is visible.
+mock.seedMetadata({
+  [TRACKER_RECT_KEY]: { x: 10, y: 20, w: 1000, h: 700 },
+  "com.physicaltokentracker/mapping": { "ring-7": "item-a" },
+});
+const mkItem = (id, name, over = {}) => ({
+  id, name, type: "IMAGE", layer: "CHARACTER",
+  position: { x: 123, y: 456 }, rotation: 0, scale: { x: 1, y: 1 },
+  visible: true, locked: false, zIndex: 3, metadata: {}, ...over,
+});
+mock.seedItem(mkItem("item-a", "Goblin"));
+// Hidden by the GM before this extension ever ran: the engine must leave
+// it alone in both directions.
+mock.seedItem(mkItem("item-manual", "Secret door", { visible: false }));
+// The base map, at ground level: a literal reading of 6.3's predicate
+// would hide the whole map behind any roof.
+mock.seedItem(mkItem("item-map", "Backdrop", { layer: "MAP" }));
+
+let otherTabSaw = 0;
+mock.watchAsOtherTab(() => { otherTabSaw++; });
+
+await import("../../extension/main.js");
+await tick();
+
+/* --- the layer strip (HANDOFF 6.2) ------------------------------- */
+const strip = () => $$("#layerStrip button");
+check("the strip shows five slots without scrolling", strip().length === 5,
+      `saw ${strip().length}`);
+check("unconfigured slots render as unused", strip().every((b) => b.classList.contains("empty")));
+check("a context menu entry was registered", spy.contextMenus.length === 1);
+
+/* --- configuring a layer ----------------------------------------- */
+const h0 = $("#h0");
+check("layer settings expose a height input", !!h0);
+h0.value = "3.2";                        // deliberately not a multiple of 0.5
+h0.dispatchEvent(new Event("change"));
+await tick();
+
+const saved = () => normaliseConfig(mock.store.metadata[CONFIG_KEY]);
+check("a typed height snaps to 0.5", saved().layers[0].heightCells === 3,
+      `got ${saved().layers[0].heightCells}`);
+check("the strip picks the layer up", !strip()[0].classList.contains("empty"));
+check("a configured layer starts shown", strip()[0].classList.contains("on"));
+
+/* --- toggling (the one-click requirement) ------------------------- */
+strip()[0].click();
+await tick();
+check("clicking the strip hides the layer", saved().layers[0].enabled === false);
+check("and the button reflects it", !strip()[0].classList.contains("on"));
+strip()[0].click();
+await tick();
+check("clicking again shows it", saved().layers[0].enabled === true);
+
+/* --- HANDOFF 7: survives a reload --------------------------------- */
+const roundTrip = JSON.parse(JSON.stringify(mock.store.metadata[CONFIG_KEY]));
+check("config survives a reload unchanged",
+      JSON.stringify(normaliseConfig(roundTrip)) === JSON.stringify(saved()));
+check("it is a plain JSON value, as scene metadata must be",
+      typeof roundTrip === "object" && roundTrip !== null);
+
+/* --- HANDOFF 7: two tabs see each other's edits ------------------- */
+check("another tab is notified of every edit", otherTabSaw >= 3,
+      `other tab saw ${otherTabSaw} change(s)`);
+
+/* --- HANDOFF 4.2: namespace isolation ----------------------------- */
+const stray = [...new Set(spy.metadataWrites)]
+  .filter((k) => !k.startsWith("com.candlewickstudio.heightlayers/"));
+check("every scene-metadata write stays in our namespace", stray.length === 0,
+      `wrote ${stray.join(", ")}`);
+check("the token tracker's keys are still intact",
+      mock.store.metadata["com.physicaltokentracker/mapping"]["ring-7"] === "item-a"
+      && mock.store.metadata[TRACKER_RECT_KEY].w === 1000);
+
+/* --- HANDOFF 6.6 / 4.1: item heights, and nothing else ------------ */
+mock.setSelection(["item-a"]);
+await tick();
+const quick = $$("#selBody .quick button");
+check("the selection offers Ground plus every configured layer",
+      quick.length >= 2 && quick[0].textContent === "Ground",
+      quick.map((b) => b.textContent).join(" | "));
+quick[1].click();                       // the configured 3-cell layer
+await tick();
+const item = mock.store.items.get("item-a");
+check("the item's height is stored under our key", item.metadata[HEIGHT_KEY] === 3,
+      JSON.stringify(item.metadata));
+check("item.position was never written", !spy.itemFieldWrites.has("position"),
+      `fields written: ${[...spy.itemFieldWrites].join(", ")}`);
+/* The allowlist, not a count: metadata is ours by HANDOFF 4.2 and
+ * `visible` is explicitly permitted by 6.3 ("a presentation flag, not
+ * spatial truth"). Everything else -- position above all, but also
+ * rotation, scale, layer, locked, zIndex -- belongs to the GM or to the
+ * token tracker. */
+const ALLOWED = new Set(["metadata", "visible"]);
+const escaped = [...spy.itemFieldWrites].filter((f) => !ALLOWED.has(f));
+check("no item field outside {metadata, visible} is ever written",
+      escaped.length === 0, `also wrote: ${escaped.join(", ")}`);
+check("the token tracker's own item fields are untouched",
+      item.position.x === 123 && item.position.y === 456);
+
+check("an item at the layer's own height is visible, not hidden by it",
+      item.visible === true, "6.3's strict > : standing ON the roof");
+
+quick[0].click();                       // back to Ground
+await tick();
+check("ground level removes the key rather than storing a zero",
+      !(HEIGHT_KEY in mock.store.items.get("item-a").metadata),
+      JSON.stringify(mock.store.items.get("item-a").metadata));
+
+/* --- Phase 2: the visibility rule in a live scene ------------------ */
+const it = (id) => mock.store.items.get(id);
+check("an item below an enabled layer is hidden", it("item-a").visible === false);
+check("and it is marked as ours, so it can be given back",
+      it("item-a").metadata[HIDDEN_KEY] === true);
+check("the base map is never hidden by a roof", it("item-map").visible === true);
+check("an item the GM hid is left alone and never marked",
+      it("item-manual").visible === false && !(HIDDEN_KEY in it("item-manual").metadata));
+
+strip()[0].click();                     // switch the layer off
+await tick();
+check("switching the layer off gives the item back", it("item-a").visible === true);
+check("and clears the mark", !(HIDDEN_KEY in it("item-a").metadata));
+check("the GM's own hidden item stays hidden through all of it",
+      it("item-manual").visible === false);
+
+strip()[0].click();                     // and on again
+await tick();
+check("switching it back on hides the item again", it("item-a").visible === false);
+
+/* A position write, exactly as the token tracker would make it: it must
+ * cost nothing. HANDOFF 4.3. */
+const writesBeforeMove = spy.metadataWrites.length;
+const moved = JSON.parse(JSON.stringify(it("item-a")));
+moved.position = { x: 777, y: 888 };
+mock.store.items.set("item-a", moved);
+await OBR.scene.items.updateItems([], () => {});   // fire onChange with no diff
+await tick();
+check("a position change triggers no scene write",
+      spy.metadataWrites.length === writesBeforeMove);
+check("and does not disturb the item's visibility", it("item-a").visible === false);
+
+/* The escape hatch. */
+[...document.querySelectorAll("#layerBody button")]
+  .find((b) => b.textContent === "Show everything").click();
+await tick();
+check("'Show everything' restores what we hid", it("item-a").visible === true);
+check("'Show everything' switches every layer off",
+      normaliseConfig(mock.store.metadata[CONFIG_KEY]).layers.every((l) => !l.enabled));
+check("'Show everything' still leaves the GM's own hidden item alone",
+      it("item-manual").visible === false);
+
+/* --- no timers (HANDOFF 4.3) -------------------------------------- */
+const writesBefore = spy.metadataWrites.length;
+await new Promise((r) => setTimeout(r, 400));
+check("nothing is written without a user gesture",
+      spy.metadataWrites.length === writesBefore,
+      `${spy.metadataWrites.length - writesBefore} write(s) appeared on their own`);
+
+/* --- the decided viewpoint: projector, centred -------------------- */
+const projBody = () => document.getElementById("projBody");
+const projText = projBody().textContent;
+const projInputs = [...projBody().querySelectorAll("input[type=number]")];
+check("the viewpoint section asks for the projector height and the cell size",
+      projInputs.length === 2, `saw ${projInputs.length} number inputs`);
+check("it defaults to the decided 50 cm projector height",
+      projInputs[0].value === "50", projInputs[0].value);
+check("it derives the projector height in grid cells",
+      projText.includes("12.5 grid cells"), projText);
+check("it derives a usable layer ceiling from that",
+      /layers up to about 5 cells/.test(projText), projText);
+/* The arrangement this project uses: the projector is a second Owlbear
+ * client joined as a player, following this view through Sync View.
+ *
+ * The case that matters is that the two halves do not get mixed up. The
+ * token tracker writes projectorRect to scene metadata only when Sync
+ * View turns OFF, so while sync is live that stored rectangle is stale by
+ * design -- here it says (510, 370), deliberately nowhere near the live
+ * view, so using the wrong one is unmissable. The live view is 1600x900
+ * px at scale 2 from scene (400, 300): 3200x1800 units, centred on
+ * (2000, 1200). */
+check("the projector defaults to a client following this view",
+      projBody().querySelector("select").value === "synced");
+check("with Sync View off it warns that the projector is parked",
+      /Sync View is off/.test(projText), projText);
+check("and uses the rectangle the tracker recorded",
+      projText.includes("where the projector was parked")
+      && projText.includes("(510, 370)"), projText);
+
+mock.setSyncView({ mine: true });
+await waitFor("Sync View to go live",
+  () => projBody().textContent.includes("Sync View is on"));
+check("with Sync View on it follows this view live",
+      projBody().textContent.includes("which the projector is following"),
+      projBody().textContent);
+check("and the nadir is the centre of the live view, not the stale rect",
+      projBody().textContent.includes("(2000, 1200)")
+      && !projBody().textContent.includes("(510, 370)"),
+      projBody().textContent);
+check("it offers a re-measure button, since the SDK has no viewport event",
+      [...projBody().querySelectorAll("button")]
+        .some((b) => /Re-measure/.test(b.textContent)));
+
+/* OBR.party excludes the local client, so a projector broadcasting on its
+ * own must be seen through the party and not only through this player --
+ * HANDOFF 4.6's first bug. */
+mock.setSyncView({ mine: false, others: true });
+await waitFor("sync seen via the party",
+  () => projBody().textContent.includes("Sync View is on"));
+check("sync driven by another client is still seen",
+      projBody().textContent.includes("which the projector is following"));
+
+mock.setSyncView({ mine: false, others: false });
+await waitFor("sync to end",
+  () => projBody().textContent.includes("Sync View is off"));
+check("ending sync falls back to where the projector was parked",
+      projBody().textContent.includes("(510, 370)"), projBody().textContent);
+
+const layerText = document.getElementById("layerBody").textContent;
+check("a configured layer shows how far it will shift",
+      /Shifts outward by 32% of its distance/.test(layerText), layerText);
+
+// A layer taller than the projector allows must say so rather than be
+// silently accepted and smeared.
+$("#h0").value = "9";
+$("#h0").dispatchEvent(new Event("change"));
+await tick();
+check("a layer too tall for the projector height is flagged",
+      /Too tall for a projector 50 cm up/.test(
+        document.getElementById("layerBody").textContent));
+check("and the warning is attached to the layer, not the status line",
+      !!document.querySelector("#layerBody .warnText"));
+
+/* --- importing a Dungeon Alchemist multi-floor export -------------- */
+/* Driven through the real <input type=file>, with real File objects, so
+ * the whole path is exercised: read -> parse -> plan -> align -> create
+ * Wall items -> write the layer config. */
+const uvtt = (floor) => JSON.stringify({
+  format: 0.3,
+  resolution: { map_origin: { x: 2, y: 1 }, map_size: { x: 10, y: 10 },
+                pixels_per_grid: 256 },
+  line_of_sight: [[{ x: 7, y: 2 }, { x: 7, y: 2.5 }],
+                  [{ x: 7, y: 3.5 }, { x: 9, y: 3.5 }]],
+  objects_line_of_sight: [[{ x: 4, y: 4 }, { x: 4.5, y: 4 }]],
+  portals: [{ position: { x: 7, y: 3 }, bounds: [{ x: 7, y: 2.5 }, { x: 7, y: 3.5 }],
+              rotation: 0, closed: true, freestanding: false }],
+  lights: [{ position: { x: 8, y: 9 }, range: 5, intensity: 1,
+             color: "ffeccd8b", shadows: true }],
+  image: "iVBORw0KGgo=",
+});
+
+// The map the GM has already placed, correctly scaled: 10 cells at 150
+// scene units per cell is 1500 wide.
+mock.seedItem({ ...mkItem("item-map2", "Tavern map", { layer: "MAP" }),
+  _bounds: { min: { x: 1000, y: 500 }, max: { x: 2500, y: 2000 },
+             width: 1500, height: 1500, center: { x: 1750, y: 1250 } } });
+// The realistic flow: the GM selects the map they placed, so the import
+// knows which corner to align to. (With two map items on the scene and
+// nothing selected, the panel correctly refuses to guess.)
+mock.setSelection(["item-map2"]);
+await waitFor("the panel to notice the selected map",
+              () => $("#selBadge").textContent.includes("Tavern map"));
+
+document.getElementById("importDetails").open = true;
+const fileInput = await waitFor("the file picker",
+  () => document.querySelector("#importBody input[type=file]"));
+check("the import section offers a file picker", !!fileInput);
+
+const dt = new DataTransfer();
+for (let i = 0; i < 3; i++) {
+  dt.items.add(new File([uvtt(i)], `Tavern_0${i}.dd2vtt`, { type: "application/json" }));
+}
+fileInput.files = dt.files;
+fileInput.dispatchEvent(new Event("change"));
+await waitFor("the import preview", () => importBody().textContent.includes("Floor 2"));
+
+const importText = importBody().textContent;
+check("all three floors are detected", /3 wall|Ground floor/.test(importText)
+      && /Floor 1/.test(importText) && /Floor 2/.test(importText), importText);
+check("heights are derived from the floor number, not read from the file",
+      /0 cells/.test(importText) && /3 cells/.test(importText)
+      && /6 cells/.test(importText), importText);
+check("a floor above the projector's usable height is flagged",
+      /higher than this projector height/.test(importText), importText);
+check("it aligns to the map the GM already placed",
+      /aligned to "Tavern map"/.test(importText), importText);
+
+const importBtn = importButton();
+check("the import button is offered", !!importBtn && !importBtn.disabled);
+importBtn.click();
+await waitFor("the walls to be created",
+  () => [...mock.store.items.values()].filter((i) => i.type === "WALL").length >= 9);
+
+const walls = [...mock.store.items.values()].filter((i) => i.type === "WALL");
+check("walls are created for every floor", walls.length === 9,
+      `created ${walls.length} (expected 3 floors x 3 polylines)`);
+check("both wall kinds are kept distinguishable",
+      walls.some((w) => w.metadata[WALL_KEY].kind === "wall")
+      && walls.some((w) => w.metadata[WALL_KEY].kind === "object"));
+check("walls block sight, which is the point of importing them",
+      walls.every((w) => w.blocking === true));
+
+/* The alignment arithmetic, end to end: source cell (7,2), map_origin
+ * (2,1), dpi 150, map corner at (1000,500) -> 1000 + 5*150 = 1750,
+ * 500 + 1*150 = 650. This is the number that silently goes wrong if
+ * map_origin is not subtracted. */
+const firstWall = walls.find((w) => w.name === "Ground floor wall");
+check("wall coordinates land where the map actually is",
+      firstWall.points[0].x === 1750 && firstWall.points[0].y === 650,
+      JSON.stringify(firstWall.points[0]));
+
+const after = normaliseConfig(mock.store.metadata[CONFIG_KEY]);
+check("three layers were configured automatically",
+      after.layers.slice(0, 3).map((l) => l.heightCells).join(",") === "0,3,6",
+      after.layers.map((l) => l.heightCells).join(","));
+check("the layers are named after their floors",
+      after.layers[0].label === "Ground floor" && after.layers[1].label === "Floor 1");
+check("the ground floor does not hide anything, the storeys above do",
+      after.layers[0].hidesBelow === false && after.layers[1].hidesBelow === true);
+check("each layer remembers the walls that were made for it",
+      after.layers[0].wallItemIds.length === 3
+      && after.layers[1].wallItemIds.length === 3,
+      after.layers.map((l) => l.wallItemIds.length).join(","));
+
+/* Re-importing must replace, not accumulate -- and must not touch walls
+ * the GM drew by hand. */
+mock.seedItem({ ...mkItem("hand-drawn", "My own wall", { layer: "FOG" }), type: "WALL" });
+document.getElementById("importDetails").open = true;
+const input2 = await waitFor("the file picker again",
+  () => document.querySelector("#importBody input[type=file]"));
+const dt2 = new DataTransfer();
+dt2.items.add(new File([uvtt(0)], "Tavern_00.dd2vtt", { type: "application/json" }));
+input2.files = dt2.files;
+input2.dispatchEvent(new Event("change"));
+const btn2 = await waitFor("the re-import button",
+  () => { const b = importButton(); return b && !b.disabled ? b : null; });
+btn2.click();
+await waitFor("the re-import to replace the old walls",
+  () => [...mock.store.items.values()]
+    .filter((i) => i.type === "WALL" && i.metadata[WALL_KEY]).length === 3);
+const walls2 = [...mock.store.items.values()].filter((i) => i.type === "WALL");
+check("a re-import replaces the previous import rather than stacking it",
+      walls2.filter((w) => w.metadata[WALL_KEY]).length === 3,
+      `${walls2.filter((w) => w.metadata[WALL_KEY]).length} imported walls remain`);
+check("and leaves walls the GM drew by hand alone",
+      !!mock.store.items.get("hand-drawn"));
+
+document.title = failures === 0 ? "SMOKE_PASS" : `SMOKE_FAIL_${failures}`;
+flush();

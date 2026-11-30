@@ -1,0 +1,15 @@
+{
+  "name": "Height Layers",
+  "version": "0.1.0",
+  "manifest_version": 1,
+  "description": "Up to five height layers for a map: set a token's floor, hide what sits under a roof, and import a multi-storey Dungeon Alchemist map as layers with their walls.",
+  "author": "nazar",
+  "icon": "/icon.svg",
+  "action": {
+    "title": "Height Layers",
+    "icon": "/icon.svg",
+    "popover": "/index.html",
+    "width": 360,
+    "height": 520
+  }
+}

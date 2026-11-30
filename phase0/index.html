@@ -1,0 +1,1188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Phase 0 - height-layer parallax spike</title>
+<!--
+  HANDOFF Phase 0: a throwaway spike, deliberately NOT an Owlbear
+  extension and deliberately a single file with no imports, no build step
+  and no server, so it opens straight off file:// on whatever laptop
+  actually drives the projector. Nothing here is meant to survive into
+  the extension except the formulas (lib/parallax.mjs) and whatever the
+  numbers at the bottom of the panel tell us.
+
+  It exists to answer two questions before any extension code is written:
+
+    (a) does height-layer parallax look convincing at real table scale,
+        or does it fall apart at the heights and distances this table
+        actually has;
+    (b) is a per-pixel analytic pass over a few dozen height primitives
+        fast enough on this hardware at projector resolution.
+
+  Read phase0/README.md for what to look at and what each answer means.
+-->
+<style>
+  :root {
+    --bg: #15171c; --panel: #1d2026; --line: #2d323b;
+    --ink: #e7eaf0; --dim: #9aa3b2; --accent: #7cc4ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: flex; overflow: hidden; }
+  #stage { position: relative; flex: 1 1 auto; min-width: 0; background: #000; }
+  #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud { pointer-events: none; }
+  aside { flex: 0 0 300px; overflow-y: auto; background: var(--panel);
+    border-left: 1px solid var(--line); padding: 10px 12px 40px; }
+  h1 { font-size: 13px; margin: 0 0 2px; letter-spacing: .02em; }
+  h1 + p { margin: 0 0 12px; color: var(--dim); font-size: 11px; }
+  fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 0 0 10px; padding: 8px 10px 10px; }
+  legend { color: var(--accent); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 0 4px; }
+  label { display: block; margin: 7px 0 0; color: var(--dim); font-size: 11px; }
+  label span.v { float: right; color: var(--ink); font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; margin: 2px 0 0; }
+  select, button { width: 100%; background: #262a32; color: var(--ink);
+    border: 1px solid var(--line); border-radius: 4px; padding: 5px 6px; font: inherit; }
+  button { cursor: pointer; margin-top: 8px; }
+  button:hover { border-color: var(--accent); }
+  .row { display: flex; gap: 6px; }
+  .row > * { flex: 1 1 0; min-width: 0; }
+  .chk { display: flex; align-items: center; gap: 6px; margin: 7px 0 0; color: var(--dim); font-size: 11px; }
+  .chk input { margin: 0; }
+  #readout { font: 11px/1.5 ui-monospace, "Cascadia Code", Menlo, monospace;
+    color: var(--dim); white-space: pre-wrap; }
+  #readout b { color: var(--ink); font-weight: 600; }
+  .warn { color: #ffb86b; }
+  .bad { color: #ff7a7a; }
+  .good { color: #8ce99a; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="gl"></canvas>
+  <canvas id="hud"></canvas>
+</div>
+<aside>
+  <h1>Height-layer parallax spike</h1>
+  <p>Phase 0 &mdash; throwaway. No Owlbear, no server.<br>
+     Press <b>h</b> for keyboard controls &mdash; they work in fullscreen,
+     which is how you drive this while standing at the table.</p>
+
+  <fieldset><legend>Scene</legend>
+    <select id="scene"></select>
+    <div class="chk"><input type="checkbox" id="roofOn" checked><label for="roofOn" style="margin:0">Roofs / upper layers enabled</label></div>
+    <div class="chk"><input type="checkbox" id="autopan"><label for="autopan" style="margin:0">Auto-pan the map</label></div>
+  </fieldset>
+
+  <fieldset><legend>Projector (the pinhole)</legend>
+    <select id="eyePreset"></select>
+    <label>Projector height above tabletop <span class="v" id="eyeHv"></span>
+      <input type="range" id="eyeH" min="20" max="400" step="1"></label>
+    <label>Nadir: left / right of centre <span class="v" id="eyeXv"></span>
+      <input type="range" id="eyeX" min="-150" max="150" step="1"></label>
+    <label>Nadir: toward you (+) / away <span class="v" id="eyeYv"></span>
+      <input type="range" id="eyeY" min="-150" max="150" step="1"></label>
+  </fieldset>
+
+  <fieldset><legend>Table scale</legend>
+    <label>Grid cell on the table <span class="v" id="cellMmv"></span>
+      <input type="range" id="cellMm" min="15" max="80" step="1"></label>
+    <label>Projected image width <span class="v" id="viewWv"></span>
+      <input type="range" id="viewW" min="300" max="2000" step="10"></label>
+  </fieldset>
+
+  <fieldset><legend>Mapping</legend>
+    <select id="mode">
+      <option value="0">Exact  (H-h)/H</option>
+      <option value="1">Approximation  H/(H+h)</option>
+      <option value="2">Flat / orthographic (no parallax)</option>
+    </select>
+    <div class="chk"><input type="checkbox" id="split"><label for="split" style="margin:0">Split screen vs flat (drag divider)</label></div>
+    <div class="chk"><input type="checkbox" id="diff"><label for="diff" style="margin:0">False-colour the approximation error</label></div>
+  </fieldset>
+
+  <fieldset><legend>Load / performance</legend>
+    <label>Extra stress primitives <span class="v" id="stressv"></span>
+      <input type="range" id="stress" min="0" max="64" step="1"></label>
+    <select id="res">
+      <option value="0">Resolution: fit to window (1x)</option>
+      <option value="1">Resolution: native device pixels</option>
+      <option value="1280x720">Resolution: 1280 x 720</option>
+      <option value="1920x1080">Resolution: 1920 x 1080</option>
+      <option value="2560x1440">Resolution: 2560 x 1440</option>
+      <option value="3840x2160">Resolution: 3840 x 2160</option>
+    </select>
+    <div class="row">
+      <button id="fs">Fullscreen</button>
+      <button id="bench">Benchmark</button>
+    </div>
+  </fieldset>
+
+  <fieldset><legend>Numbers</legend>
+    <div id="readout">starting...</div>
+  </fieldset>
+</aside>
+<script>
+"use strict";
+/* ===================================================================
+ * Geometry model
+ * -------------------------------------------------------------------
+ * HANDOFF 3.2 is the binding constraint on how scene structure can be
+ * described: the Owlbear Effect item takes uniforms of type number,
+ * Vector2, Vector3 or Matrix and there is NO sampler/texture type, so
+ * height geometry has to be a short list of numbers the shader evaluates
+ * analytically. The handoff phrases that list as "wall segments x
+ * (x1,y1,x2,y2,height)".
+ *
+ * This spike uses ORIENTED BOXES instead: centre, half-extents, a
+ * rotation and a height. A box is a strict superset of a wall segment (a
+ * long thin box IS a wall, at the same cost) and it buys two things a
+ * bare segment cannot express:
+ *
+ *   - a TOP face, which is most of what you actually see of a roof,
+ *     a balcony or a raised ledge from near-overhead;
+ *   - a correct solid interior, so one primitive occludes the ground
+ *     behind it instead of needing a separate footprint polygon.
+ *
+ * Cost is 3 vec4 of uniform per primitive (box, rot+height+thickness,
+ * tint) and ~25 flops per pixel per primitive. See README for what that
+ * means when it is packed into Owlbear's Matrix uniforms.
+ *
+ * `slab` is the thickness of a non-solid primitive: 0 means a solid
+ * block (a building, a ledge, a pillar), and a positive value means a
+ * floating plate of that thickness with nothing underneath it (a roof on
+ * posts, a tree canopy, a balcony) so the ground is still seen beneath
+ * its edges. That distinction is exactly HANDOFF 6.3's roof case made
+ * visible: whether you can see under a layer at all is a property of the
+ * geometry, not of the hide/show predicate.
+ */
+const T = {                       // tints, kept muted: a projector washes out
+  slate:  [0.42, 0.47, 0.56],     // saturated colour badly on a real table
+  stone:  [0.60, 0.58, 0.54],
+  wood:   [0.46, 0.33, 0.22],
+  brick:  [0.48, 0.30, 0.26],
+  leaf:   [0.28, 0.42, 0.26],
+  bark:   [0.33, 0.26, 0.20],
+  plank:  [0.52, 0.41, 0.28],
+  pale:   [0.66, 0.66, 0.70],
+};
+
+/* All scene authoring is in GRID CELLS, never millimetres -- HANDOFF 4.4:
+ * height is in map grid cells and the physical size of a cell is a
+ * property of the table, not of the map. Conversion happens once, at
+ * upload. */
+function box(x0, y0, x1, y1, h, o) {
+  o = o || {};
+  return {
+    cx: (x0 + x1) / 2, cy: (y0 + y1) / 2,
+    hx: Math.abs(x1 - x0) / 2, hy: Math.abs(y1 - y0) / 2,
+    rot: (o.rot || 0) * Math.PI / 180,
+    h: h, slab: o.slab || 0,
+    tint: o.tint || T.stone,
+    upper: !!o.upper,              // hidden when "roofs enabled" is off
+    interior: !!o.interior,        // shown ONLY when it is off
+  };
+}
+/* A token at height h is a mini STANDING ON that height: a short
+ * cylinder whose base is at h and whose top is at h + MINI_H. Modelling
+ * it as a cylinder rising from the tabletop instead -- which is what the
+ * first draft did -- draws a figure on a 3-cell roof as a 3-cell pillar,
+ * and worse, fills in the gap under a balcony that the player is
+ * supposed to be able to see through. MINI_H is in cells, so it scales
+ * with the map rather than with the physical base size (HANDOFF 4.4). */
+const MINI_H = 0.45;
+function tok(x, y, h, tint, r) {
+  return { cx: x, cy: y, r: r === undefined ? 0.42 : r, h: h, tint: tint };
+}
+
+const SCENES = {
+  "Tavern with a roof (the HANDOFF 6.3 case)": () => ({
+    centre: [9, 6.5],
+    prims: [
+      // The building, as one solid block while its roof layer is on.
+      box(5, 3, 13, 9, 3.2, { tint: T.slate, upper: true }),
+      // ...and its interior, revealed when that layer is toggled off.
+      box(5, 3, 13, 3.25, 2.6, { tint: T.stone, interior: true }),
+      box(5, 8.75, 13, 9, 2.6, { tint: T.stone, interior: true }),
+      box(5, 3, 5.25, 9, 2.6, { tint: T.stone, interior: true }),
+      box(12.75, 3, 13, 9, 2.6, { tint: T.stone, interior: true }),
+      box(6, 7.2, 10, 7.9, 0.8, { tint: T.wood, interior: true }),
+      box(6.5, 4.2, 7.6, 5.3, 0.55, { tint: T.wood, interior: true }),
+      box(9.5, 4.2, 10.6, 5.3, 0.55, { tint: T.wood, interior: true }),
+      // A chimney, taller than the roof: the one feature whose parallax
+      // is unmistakable even when everything else reads as flat.
+      box(11.4, 3.4, 12.4, 4.4, 4.4, { tint: T.brick }),
+      // A balcony: a plate on two posts, so you see ground under it.
+      box(13, 4, 15.4, 7, 1.9, { tint: T.plank, slab: 0.22, upper: true }),
+      box(15.1, 4.1, 15.35, 4.35, 1.9, { tint: T.plank }),
+      box(15.1, 6.65, 15.35, 6.9, 1.9, { tint: T.plank }),
+      // A 0.5-cell ledge: the smallest height the UI will allow, so the
+      // spike shows what the weakest usable layer looks like.
+      box(1, 1, 4, 3, 0.5, { tint: T.pale }),
+      // Tree: canopy plate plus trunk.
+      box(1.6, 9.4, 4.8, 12.4, 2.6, { tint: T.leaf, slab: 0.35, upper: true }),
+      box(3, 10.7, 3.4, 11.1, 2.6, { tint: T.bark }),
+      // A wall that is not axis-aligned, to prove the primitive is a box
+      // and not a rectangle.
+      box(14.2, 9.4, 19.2, 9.65, 1.6, { tint: T.stone, rot: -34 }),
+    ],
+    toks: [
+      tok(7.5, 10.6, 0, [0.80, 0.30, 0.25]),      // on the ground
+      tok(2.4, 2.0, 0.5, [0.85, 0.70, 0.25]),     // on the 0.5 ledge
+      tok(14.2, 5.5, 1.9, [0.30, 0.60, 0.85]),    // on the balcony
+      tok(9.0, 6.0, 3.2, [0.55, 0.80, 0.35]),     // on the roof
+      tok(8.0, 5.0, 0, [0.70, 0.45, 0.80]),       // inside, under the roof
+    ],
+  }),
+
+  "Dungeon: platforms, pillars, a bridge": () => ({
+    centre: [9, 6.5],
+    prims: [
+      box(2, 2, 8, 6, 0.5, { tint: T.pale }),
+      box(11, 2, 16, 6, 1.0, { tint: T.pale }),
+      box(2, 9, 16, 12, 0.5, { tint: T.pale }),
+      box(8, 3.4, 11, 4.6, 1.0, { tint: T.plank, slab: 0.2, upper: true }),
+      box(4.4, 6.6, 5.6, 8.4, 2.0, { tint: T.stone, upper: true }),
+      box(12.4, 6.6, 13.6, 8.4, 2.0, { tint: T.stone, upper: true }),
+      box(3, 3, 3.6, 3.6, 3.0, { tint: T.stone }),
+      box(6.4, 3, 7, 3.6, 3.0, { tint: T.stone }),
+      box(3, 4.4, 3.6, 5, 3.0, { tint: T.stone }),
+      box(6.4, 4.4, 7, 5, 3.0, { tint: T.stone }),
+      box(11.4, 9.4, 15.6, 11.6, 2.5, { tint: T.slate, slab: 0.3, upper: true }),
+    ],
+    toks: [
+      tok(5, 4, 0.5, [0.80, 0.30, 0.25]),
+      tok(13, 4, 1.0, [0.30, 0.60, 0.85]),
+      tok(9.5, 4, 1.0, [0.85, 0.70, 0.25]),
+      tok(13.5, 10.5, 0.5, [0.55, 0.80, 0.35]),
+    ],
+  }),
+
+  "Forest canopy: stacked slabs at 1.5 / 2.5 / 3.5": () => ({
+    centre: [9, 6.5],
+    prims: (() => {
+      const out = [];
+      const spots = [[3,3,3.5],[8,2.5,2.5],[13,3.5,3.5],[5,7,1.5],
+                     [10.5,6.5,2.5],[15,7.5,1.5],[3.5,11,2.5],[9,11,3.5],[14,11,2.5]];
+      for (const [x, y, h] of spots) {
+        out.push(box(x - 1.6, y - 1.6, x + 1.6, y + 1.6, h,
+                     { tint: T.leaf, slab: 0.3, upper: true, rot: (x * 37) % 45 }));
+        out.push(box(x - 0.2, y - 0.2, x + 0.2, y + 0.2, h, { tint: T.bark }));
+      }
+      return out;
+    })(),
+    toks: [
+      tok(6.5, 4.8, 0, [0.80, 0.30, 0.25]),
+      tok(11, 9, 0, [0.30, 0.60, 0.85]),
+      tok(9, 11, 3.5, [0.85, 0.70, 0.25]),
+    ],
+  }),
+};
+
+/* ===================================================================
+ * GL setup
+ * =================================================================== */
+const glc = document.getElementById("gl");
+const hudc = document.getElementById("hud");
+const hud = hudc.getContext("2d");
+const gl = glc.getContext("webgl", { antialias: false, alpha: false,
+                                     powerPreference: "high-performance" })
+        || glc.getContext("experimental-webgl");
+const fail = [];
+if (!gl) fail.push("WebGL is not available in this browser at all.");
+
+/* MAXP is chosen from what the GPU will actually accept rather than
+ * hardcoded, because the whole point of running this on the projector
+ * laptop is that its limits are the ones that matter. Each primitive
+ * costs 3 vec4 of fragment uniform; the rest of the shader needs about
+ * 20. GLSL ES 1.00 only GUARANTEES 16 vec4 total, which would be no
+ * primitives at all -- every real GPU offers hundreds, but if this ever
+ * reports a small number on some integrated part, that is a finding, not
+ * a bug to work around. */
+const UNIFORM_VECS = gl ? gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS) : 0;
+const MAXT = 8;
+const MAXP = gl ? Math.max(4, Math.min(80, Math.floor((UNIFORM_VECS - 20 - MAXT * 2) / 3))) : 0;
+
+const VS = `
+attribute vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+`;
+
+/* The fragment shader IS the spike. Everything above is scaffolding to
+ * get numbers into it.
+ *
+ * It is written in a style that transliterates to SKSL without
+ * restructuring (HANDOFF 3.2 / Phase 4): constant loop bounds, no
+ * textures, no derivatives, no dynamic indexing except by the loop
+ * counter, uniforms only of types Owlbear can actually supply. The one
+ * thing that will have to change on the way to SKSL is how the arrays
+ * are fed, because Owlbear's Uniform type has no array form -- see
+ * README "Porting to SKSL".
+ */
+const FS = `
+precision highp float;
+
+#define MAXP ${MAXP}
+#define MAXT ${MAXT}
+
+uniform vec2  uRes;        // render target size, px
+uniform vec2  uOrigin;     // map position of pixel (0,0), mm
+uniform float uMmPerPx;
+uniform vec2  uEye;        // nadir: map point directly below the eye, mm
+uniform float uEyeH;       // eye height above the tabletop, mm
+uniform float uMode;       // 0 exact, 1 approximation, 2 flat
+uniform float uSplitX;     // px; pixels left of this render flat. <0 = off
+uniform float uDiff;       // 1 = false-colour the approximation error
+uniform float uCellMm;
+uniform vec3  uLight;
+uniform float uNPrim;
+uniform vec4  uPrimBox[MAXP];    // cx, cy, hx, hy
+uniform vec4  uPrimRot[MAXP];    // cos, sin, height, slab thickness (0 = solid)
+uniform vec4  uPrimTint[MAXP];   // rgb, unused
+uniform float uNTok;
+uniform vec4  uTok[MAXT];        // cx, cy, radius, height
+uniform vec4  uTokTint[MAXT];
+
+// <<<PARALLAX-MATH>>>
+// Transliteration of lib/parallax.mjs. KEEP THESE THREE EXPRESSIONS IN
+// SYNC with it -- lib/parallax.test.mjs reads this block out of this file
+// and fails if they drift. The spike cannot import the module because it
+// has to run from file:// with no server.
+float inverseScale(float h, float H) {      // exact plan param of height h
+  return (H - h) / H;
+}
+float heightAtScale(float t, float H) {     // its inverse
+  return H * (1.0 - t);
+}
+float approxInverseScale(float h, float H) { // the handoff's small-h form
+  return H / (H + h);
+}
+// <<</PARALLAX-MATH>>>
+
+// Both mappings behind one call, so the A/B is a uniform flip and not a
+// second code path that could differ in some other way by accident.
+float planScale(float h, float H, float ap) {
+  return mix(inverseScale(h, H), approxInverseScale(h, H), ap);
+}
+float planHeight(float t, float H, float ap) {
+  return mix(heightAtScale(t, H), H * (1.0 - t) / max(t, 1e-6), ap);
+}
+
+float gridLine(vec2 q, float cell, float w) {
+  vec2 f = abs(fract(q / cell + 0.5) - 0.5) * cell;
+  return 1.0 - smoothstep(w, w + uMmPerPx * 1.5, min(f.x, f.y));
+}
+
+vec3 errRamp(float e) {   // e in pixels of plan-view error
+  vec3 c = mix(vec3(0.05, 0.10, 0.30), vec3(0.10, 0.70, 0.35), clamp(e / 0.5, 0.0, 1.0));
+  c = mix(c, vec3(0.95, 0.85, 0.25), clamp((e - 0.5) / 1.5, 0.0, 1.0));
+  c = mix(c, vec3(0.95, 0.20, 0.15), clamp((e - 2.0) / 6.0, 0.0, 1.0));
+  return c;
+}
+
+void main() {
+  vec2 px = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+  vec2 p  = uOrigin + px * uMmPerPx;
+
+  // A flat render is not a separate branch through the renderer, it is
+  // the same renderer with the eye moved effectively to infinity. That
+  // keeps the split-screen comparison honest: both halves are the same
+  // code, differing only in H.
+  float H  = uEyeH;
+  float ap = uMode > 0.5 && uMode < 1.5 ? 1.0 : 0.0;
+  if (uMode > 1.5 || (uSplitX >= 0.0 && gl_FragCoord.x < uSplitX)) {
+    H = 1.0e7; ap = 0.0;
+  }
+
+  vec2 E = uEye;
+  vec2 d = p - E;
+
+  // The hit is kept as the SMALLEST plan parameter t, because t runs from
+  // 0 at the eye's nadir to 1 at the tabletop under p: a smaller t is a
+  // surface nearer the eye along this ray, so min(t) is the visible one.
+  // No depth sort, no ordering requirement on the primitive list.
+  // Nudged just past 1 so that a surface sitting exactly ON the tabletop
+  // -- a token at ground level, whose top face is reached at t = 1 --
+  // still beats the tabletop instead of tying with it and losing to the
+  // strict < below. Clamped back to 1 before it is used as a position.
+  float bestT = 1.0 + 1e-4;    // the tabletop itself
+  float kind  = 0.0;           // 0 ground, 1 top face, 2 side face
+  vec3  tint  = vec3(0.0);
+  vec3  nrm   = vec3(0.0, 0.0, 1.0);
+  vec2  loc   = vec2(0.0);     // hit point in the primitive's own axes
+  vec2  ext   = vec2(1.0);     // that primitive's half-extents
+
+  for (int i = 0; i < MAXP; i++) {
+    if (float(i) >= uNPrim) break;
+    vec4 b = uPrimBox[i];
+    vec4 r = uPrimRot[i];
+    float hTop = r.z;
+    if (hTop >= H) continue;        // at or above the eye: no finite image
+
+    mat2 R = mat2(r.x, -r.y, r.y, r.x);      // world -> primitive axes
+    vec2 o  = R * (E - b.xy);
+    vec2 dd = R * d;
+    vec2 hw = b.zw;
+
+    // Plan-view slab test. tE/tX are where the ray is inside the
+    // footprint; fn is the outward normal of the face it entered by, in
+    // primitive axes.
+    float tE = -1e9, tX = 1e9;
+    vec2 fn = vec2(0.0);
+    bool ok = true;
+    if (abs(dd.x) < 1e-7) {
+      if (abs(o.x) > hw.x) ok = false;
+    } else {
+      float t1 = (-hw.x - o.x) / dd.x, t2 = (hw.x - o.x) / dd.x;
+      float lo = min(t1, t2), hi = max(t1, t2);
+      if (lo > tE) { tE = lo; fn = vec2(-sign(dd.x), 0.0); }
+      tX = min(tX, hi);
+    }
+    if (ok) {
+      if (abs(dd.y) < 1e-7) {
+        if (abs(o.y) > hw.y) ok = false;
+      } else {
+        float t1 = (-hw.y - o.y) / dd.y, t2 = (hw.y - o.y) / dd.y;
+        float lo = min(t1, t2), hi = max(t1, t2);
+        if (lo > tE) { tE = lo; fn = vec2(0.0, -sign(dd.y)); }
+        tX = min(tX, hi);
+      }
+    }
+    if (!ok) continue;
+    if (tX < tE) continue;
+    float tEnter = max(tE, 0.0);
+    float tExit  = min(tX, 1.0);
+    if (tExit < tEnter) continue;
+
+    float tTop = planScale(hTop, H, ap);
+    if (tTop >= tEnter && tTop <= tExit) {
+      // The ray was still above this primitive when it came over the
+      // footprint, so it lands on the top face.
+      if (tTop < bestT) {
+        bestT = tTop; kind = 1.0; tint = uPrimTint[i].rgb;
+        nrm = vec3(0.0, 0.0, 1.0);
+        loc = o + tTop * dd; ext = hw;
+      }
+    } else if (tEnter > tTop && tEnter < bestT) {
+      // It was already below the top when it crossed the footprint edge,
+      // so it strikes the vertical face it entered by -- unless this is a
+      // floating slab and the ray passed underneath it.
+      float hEnter = planHeight(tEnter, H, ap);
+      if (r.w <= 0.0 || hEnter >= hTop - r.w) {
+        bestT = tEnter; kind = 2.0; tint = uPrimTint[i].rgb;
+        nrm = vec3(mat2(r.x, r.y, -r.y, r.x) * fn, 0.0);
+        loc = o + tEnter * dd; ext = hw;
+      }
+    }
+  }
+
+  // Tokens, as upright cylinders. Same logic as a box with a circular
+  // footprint; kept separate only because the footprint test differs.
+  for (int i = 0; i < MAXT; i++) {
+    if (float(i) >= uNTok) break;
+    vec4 tk = uTok[i];
+    float hTop = tk.w;
+    if (hTop >= H) continue;
+    vec2 oc = E - tk.xy;
+    float a = dot(d, d);
+    if (a < 1e-9) continue;
+    float bq = 2.0 * dot(oc, d);
+    float cq = dot(oc, oc) - tk.z * tk.z;
+    float disc = bq * bq - 4.0 * a * cq;
+    if (disc < 0.0) continue;
+    float sq = sqrt(disc);
+    float tEnter = max((-bq - sq) / (2.0 * a), 0.0);
+    float tExit  = min((-bq + sq) / (2.0 * a), 1.0);
+    if (tExit < tEnter) continue;
+    float tTop = planScale(hTop, H, ap);
+    if (tTop >= tEnter && tTop <= tExit) {
+      if (tTop < bestT) {
+        bestT = tTop; kind = 3.0; tint = uTokTint[i].rgb;
+        nrm = vec3(0.0, 0.0, 1.0);
+        loc = (E + tTop * d) - tk.xy; ext = vec2(tk.z);
+      }
+    } else if (tEnter > tTop && tEnter < bestT) {
+      // Same slab rule as a box: a mini standing on an upper floor has
+      // nothing underneath it, so a ray that crosses its footprint below
+      // its base passes straight under and carries on to the ground.
+      float hEnter = planHeight(tEnter, H, ap);
+      if (hEnter >= hTop - uTokTint[i].w) {
+        bestT = tEnter; kind = 4.0; tint = uTokTint[i].rgb;
+        nrm = vec3(normalize((E + tEnter * d) - tk.xy), 0.0);
+        loc = (E + tEnter * d) - tk.xy; ext = vec2(tk.z);
+      }
+    }
+  }
+
+  bestT = min(bestT, 1.0);
+  vec2  q  = E + bestT * d;                   // plan point actually seen
+  float hh = kind < 0.5 ? 0.0 : planHeight(bestT, H, ap);
+  vec3  col;
+
+  if (kind < 0.5) {
+    // Tabletop. A 1-cell grid plus a 2-cell checker, because a flat
+    // untextured floor gives the eye nothing to judge parallax against.
+    float ck = mod(floor(q.x / uCellMm) + floor(q.y / uCellMm), 2.0);
+    col = mix(vec3(0.115, 0.125, 0.135), vec3(0.145, 0.155, 0.165), ck);
+    col = mix(col, vec3(0.26, 0.28, 0.32), gridLine(q, uCellMm, 0.35) * 0.9);
+  } else if (kind < 1.5 || (kind > 2.5 && kind < 3.5)) {
+    float lam = clamp(dot(nrm, uLight), 0.0, 1.0);
+    col = tint * (0.55 + 0.45 * lam);
+    if (kind < 1.5) {
+      col = mix(col, col * 0.78, gridLine(q, uCellMm, 0.3));
+      // A dark rim on the top face: the silhouette edge is what the eye
+      // reads height from, and without it tall and short layers of the
+      // same tint are hard to tell apart.
+      float e = min(ext.x - abs(loc.x), ext.y - abs(loc.y));
+      col = mix(col * 0.45, col, smoothstep(0.0, uMmPerPx * 2.0, e));
+    } else {
+      float e = ext.x - length(loc);
+      col = mix(col * 0.4, col, smoothstep(0.0, uMmPerPx * 1.5, e));
+    }
+  } else {
+    // A vertical face. Courses every quarter cell give it a readable
+    // texture gradient, which is most of why an extruded block reads as
+    // an extruded block rather than a smear.
+    float lam = clamp(dot(nrm, uLight), 0.0, 1.0);
+    col = tint * (0.26 + 0.40 * lam);
+    float course = 1.0 - smoothstep(0.0, uMmPerPx * 1.2,
+      abs(fract(hh / (uCellMm * 0.25) + 0.5) - 0.5) * uCellMm * 0.25);
+    col *= 1.0 - 0.18 * course;
+    col *= 0.72 + 0.28 * clamp(hh / max(uCellMm, 1.0), 0.0, 1.0);
+  }
+
+  if (uDiff > 0.5 && H < 1.0e6) {
+    // Plan-view distance between the two mappings at this pixel's own
+    // height, expressed in PIXELS, because sub-pixel is the only
+    // threshold that decides whether the approximation is acceptable.
+    float e = length(p - E) * hh * hh / (uEyeH * (uEyeH + hh)) / uMmPerPx;
+    col = mix(col, errRamp(e), 0.88);
+  }
+
+  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(0.85)), 1.0);
+}
+`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    fail.push((type === gl.VERTEX_SHADER ? "vertex" : "fragment") +
+              " shader: " + gl.getShaderInfoLog(s));
+    return null;
+  }
+  return s;
+}
+
+let prog = null, U = {};
+if (gl) {
+  const vs = compile(gl.VERTEX_SHADER, VS);
+  const fs = compile(gl.FRAGMENT_SHADER, FS);
+  if (vs && fs) {
+    prog = gl.createProgram();
+    gl.attachShader(prog, vs); gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      fail.push("link: " + gl.getProgramInfoLog(prog));
+      prog = null;
+    }
+  }
+}
+if (prog) {
+  gl.useProgram(prog);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER,
+    new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const aPos = gl.getAttribLocation(prog, "aPos");
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+  for (const n of ["uRes", "uOrigin", "uMmPerPx", "uEye", "uEyeH", "uMode",
+                   "uSplitX", "uDiff", "uCellMm", "uLight", "uNPrim",
+                   "uPrimBox", "uPrimRot", "uPrimTint", "uNTok", "uTok",
+                   "uTokTint"]) {
+    U[n] = gl.getUniformLocation(prog, n.startsWith("uPrim") || n === "uTok" ||
+                                       n === "uTokTint" ? n + "[0]" : n);
+  }
+}
+
+/* ===================================================================
+ * State and controls
+ * =================================================================== */
+const EYE_PRESETS = [
+  // DECIDED: the pinhole is the PROJECTOR, at the centre of its own
+  // projected rectangle -- so the illusion is equally slightly wrong for
+  // everyone around the table rather than right for one chair. The nadir
+  // therefore needs no calibration of its own: it is the middle of the
+  // image, which is why the chosen preset sits at offset (0, 0).
+  //
+  // The remaining presets are kept for comparison only. They are what the
+  // same scene looks like rendered for a person's eye instead, and they
+  // are the fastest way to see why the decision matters: the displacement
+  // scales as h/(H-h), so halving H roughly doubles the effect.
+  ["Projector, centred, 50 cm up (DECIDED)", 50, 0, 0],
+  ["Projector, centred, 80 cm up", 80, 0, 0],
+  ["Projector, centred, 150 cm up", 150, 0, 0],
+  ["Ceiling projector, 220 cm (the handoff's original figure)", 220, 0, 0],
+  ["For comparison: GM seated at the table edge", 78, 0, 70],
+  ["For comparison: player seated opposite", 78, 0, -70],
+];
+
+const S = {
+  scene: Object.keys(SCENES)[0],
+  roofOn: true,
+  autopan: false,
+  eyeH: 50, eyeX: 0, eyeY: 0,          // cm; the decided projector pinhole
+  cellMm: 40,                          // HANDOFF 4.4: a table property
+  viewW: 900,                          // mm of table across the image
+  mode: 0,
+  split: false, splitFrac: 0.5,
+  diff: false,
+  stress: 0,
+  res: "0",
+  pan: 0,
+};
+
+const el = (id) => document.getElementById(id);
+const sceneSel = el("scene");
+for (const k of Object.keys(SCENES)) {
+  const o = document.createElement("option");
+  o.value = k; o.textContent = k; sceneSel.appendChild(o);
+}
+const eyeSel = el("eyePreset");
+EYE_PRESETS.forEach((p, i) => {
+  const o = document.createElement("option");
+  o.value = String(i); o.textContent = p[0]; eyeSel.appendChild(o);
+});
+{
+  const o = document.createElement("option");
+  o.value = "custom"; o.textContent = "Custom"; eyeSel.appendChild(o);
+}
+
+function bindRange(id, key, fmt) {
+  const r = el(id), out = el(id + "v");
+  const show = () => { out.textContent = fmt(S[key]); };
+  r.value = S[key]; show();
+  r.addEventListener("input", () => {
+    S[key] = parseFloat(r.value); show();
+    if (id === "eyeH" || id === "eyeX" || id === "eyeY") eyeSel.value = "custom";
+    if (id === "stress") buildScene();
+  });
+  return show;
+}
+const showEyeH = bindRange("eyeH", "eyeH", (v) => v + " cm");
+const showEyeX = bindRange("eyeX", "eyeX", (v) => v + " cm");
+const showEyeY = bindRange("eyeY", "eyeY", (v) => v + " cm");
+bindRange("cellMm", "cellMm", (v) => v + " mm");
+bindRange("viewW", "viewW", (v) => (v / 10).toFixed(0) + " cm");
+bindRange("stress", "stress", (v) => v + " of " + Math.max(0, MAXP) + " max");
+
+sceneSel.addEventListener("change", () => { S.scene = sceneSel.value; buildScene(); });
+el("roofOn").addEventListener("change", (e) => { S.roofOn = e.target.checked; buildScene(); });
+el("autopan").addEventListener("change", (e) => { S.autopan = e.target.checked; });
+el("mode").addEventListener("change", (e) => { S.mode = parseInt(e.target.value, 10); });
+el("split").addEventListener("change", (e) => { S.split = e.target.checked; });
+el("diff").addEventListener("change", (e) => { S.diff = e.target.checked; });
+el("res").addEventListener("change", (e) => { S.res = e.target.value; resize(); });
+eyeSel.addEventListener("change", () => {
+  const i = eyeSel.value;
+  if (i === "custom") return;
+  const p = EYE_PRESETS[parseInt(i, 10)];
+  S.eyeH = p[1]; S.eyeX = p[2]; S.eyeY = p[3];
+  el("eyeH").value = S.eyeH; el("eyeX").value = S.eyeX; el("eyeY").value = S.eyeY;
+  showEyeH(); showEyeX(); showEyeY();
+});
+el("fs").addEventListener("click", () => {
+  const st = document.getElementById("stage");
+  if (document.fullscreenElement) document.exitFullscreen();
+  else st.requestFullscreen().catch(() => {});
+});
+
+// Dragging the split divider, and dragging the nadir with the mouse so
+// the effect can be judged while the viewpoint moves rather than only at
+// discrete preset positions.
+let dragging = null;
+glc.addEventListener("pointerdown", (e) => {
+  const r = glc.getBoundingClientRect();
+  const fx = (e.clientX - r.left) / r.width;
+  dragging = (S.split && Math.abs(fx - S.splitFrac) < 0.04) ? "split" : "eye";
+  glc.setPointerCapture(e.pointerId);
+  onDrag(e);
+});
+glc.addEventListener("pointermove", (e) => { if (dragging) onDrag(e); });
+glc.addEventListener("pointerup", () => { dragging = null; });
+function onDrag(e) {
+  const r = glc.getBoundingClientRect();
+  if (dragging === "split") {
+    S.splitFrac = Math.min(0.98, Math.max(0.02, (e.clientX - r.left) / r.width));
+    return;
+  }
+  // Map the pointer to a nadir offset in cm, so "where is the viewer"
+  // can be swept continuously across the table.
+  const mmPerPx = S.viewW / r.width;
+  const cx = (e.clientX - r.left - r.width / 2) * mmPerPx;
+  const cy = (e.clientY - r.top - r.height / 2) * mmPerPx;
+  S.eyeX = Math.round(Math.max(-150, Math.min(150, cx / 10)));
+  S.eyeY = Math.round(Math.max(-150, Math.min(150, cy / 10)));
+  el("eyeX").value = S.eyeX; el("eyeY").value = S.eyeY;
+  showEyeX(); showEyeY(); eyeSel.value = "custom";
+}
+
+/* ===================================================================
+ * Scene -> uniform arrays
+ * -------------------------------------------------------------------
+ * Built once per scene/layer-toggle change, never per frame. That is not
+ * an optimisation for the spike -- it is the shape HANDOFF 4.3 requires
+ * of the real extension (recompute uniforms only on actual state
+ * changes, never on a timer), so the spike is laid out the same way and
+ * its benchmark measures only the per-pixel cost, which is the part that
+ * cannot be amortised.
+ */
+let scene = null, primBox = null, primRot = null, primTint = null,
+    tokArr = null, tokTint = null, nPrim = 0, nTok = 0, tallest = 0;
+
+function buildScene() {
+  scene = SCENES[S.scene]();
+  const cell = S.cellMm;
+  let prims = scene.prims.filter((p) => S.roofOn ? !p.interior : !p.upper);
+
+  // Stress primitives: a ring of pillars around the scene centre, added
+  // to whatever scene is loaded so the load test runs against real
+  // content rather than an empty frame.
+  const extra = Math.max(0, Math.min(S.stress, MAXP - prims.length));
+  for (let i = 0; i < extra; i++) {
+    const a = (i / Math.max(1, extra)) * Math.PI * 2;
+    const rr = 7.5 + 1.5 * Math.sin(i * 2.4);
+    const x = scene.centre[0] + Math.cos(a) * rr;
+    const y = scene.centre[1] + Math.sin(a) * rr * 0.72;
+    prims.push(box(x - 0.3, y - 0.3, x + 0.3, y + 0.3,
+                   1 + (i % 7) * 0.5, { tint: T.stone, rot: i * 13 }));
+  }
+  prims = prims.slice(0, MAXP);
+
+  primBox = new Float32Array(MAXP * 4);
+  primRot = new Float32Array(MAXP * 4);
+  primTint = new Float32Array(MAXP * 4);
+  tallest = 0;
+  prims.forEach((p, i) => {
+    primBox.set([p.cx * cell, p.cy * cell, p.hx * cell, p.hy * cell], i * 4);
+    primRot.set([Math.cos(p.rot), Math.sin(p.rot), p.h * cell, p.slab * cell], i * 4);
+    primTint.set([p.tint[0], p.tint[1], p.tint[2], 0], i * 4);
+    tallest = Math.max(tallest, p.h);
+  });
+  nPrim = prims.length;
+
+  /* A token standing ON a layer that has just been switched off has
+   * nowhere to stand. HANDOFF 6.3's predicate says nothing about it: it
+   * only hides items BELOW an enabled layer, so a token at roof height
+   * stays visible when the roof is disabled and ends up floating over
+   * the interior it was never meant to be seen with. The spike hides any
+   * token above the tallest surface still drawn, which is one of the two
+   * defensible answers; the other is to keep showing it. Flagged in
+   * README as a Phase 2 decision rather than quietly settled here. */
+  const toks = (scene.toks || [])
+    .filter((t) => t.h <= tallest + 1e-6).slice(0, MAXT);
+  tokArr = new Float32Array(MAXT * 4);
+  tokTint = new Float32Array(MAXT * 4);
+  toks.forEach((t, i) => {
+    tokArr.set([t.cx * cell, t.cy * cell, t.r * cell, (t.h + MINI_H) * cell], i * 4);
+    tokTint.set([t.tint[0], t.tint[1], t.tint[2], MINI_H * cell], i * 4);
+  });
+  nTok = toks.length;
+}
+
+/* The cell size and the view width change per frame from sliders, and
+ * both scale the geometry, so the arrays are rebuilt when they do. Cheap
+ * (a few hundred floats) and keeps one source of truth for the scale. */
+let builtCell = -1;
+function ensureScene() {
+  if (!scene || builtCell !== S.cellMm) { buildScene(); builtCell = S.cellMm; }
+}
+
+/* ===================================================================
+ * Render
+ * =================================================================== */
+let rw = 0, rh = 0;
+function resize() {
+  const r = glc.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  if (S.res === "0")      { rw = Math.round(r.width); rh = Math.round(r.height); }
+  else if (S.res === "1") { rw = Math.round(r.width * dpr); rh = Math.round(r.height * dpr); }
+  else {
+    const [a, b] = S.res.split("x").map(Number);
+    rw = a; rh = b;
+  }
+  rw = Math.max(1, rw); rh = Math.max(1, rh);
+  glc.width = rw; glc.height = rh;
+  hudc.width = Math.round(r.width); hudc.height = Math.round(r.height);
+}
+window.addEventListener("resize", resize);
+
+/* The eye's nadir is a constant of the ROOM, and the map slides under it
+ * -- HANDOFF 6.4: panning here does not mean a free camera, it means the
+ * GM scrolling which part of the map is currently under a fixed
+ * projector. So a pan moves the view window and the nadir together in
+ * MAP coordinates and changes nothing else, which is why the whole
+ * recompute is two vec2 uniforms and not a geometry rebuild. */
+function viewUniforms() {
+  const mmPerPx = S.viewW / rw;
+  const cell = S.cellMm;
+  const c = scene.centre;
+  const panMm = S.pan;
+  // Map point at the centre of the projected image.
+  const cx = c[0] * cell + panMm, cy = c[1] * cell + panMm * 0.35;
+  const originX = cx - (rw * mmPerPx) / 2;
+  const originY = cy - (rh * mmPerPx) / 2;
+  return {
+    mmPerPx,
+    origin: [originX, originY],
+    // +eyeY is toward the NEAR edge of the image (down the screen), which
+    // is where whoever is looking at the table actually stands. Map Y
+    // runs down the screen, the same convention as Owlbear's scene
+    // coordinates, so that is a plain +.
+    eye: [cx + S.eyeX * 10, cy + S.eyeY * 10],
+    H: S.eyeH * 10,
+  };
+}
+
+function draw(v) {
+  gl.viewport(0, 0, rw, rh);
+  gl.uniform2f(U.uRes, rw, rh);
+  gl.uniform2f(U.uOrigin, v.origin[0], v.origin[1]);
+  gl.uniform1f(U.uMmPerPx, v.mmPerPx);
+  gl.uniform2f(U.uEye, v.eye[0], v.eye[1]);
+  gl.uniform1f(U.uEyeH, v.H);
+  gl.uniform1f(U.uMode, S.mode);
+  gl.uniform1f(U.uSplitX, S.split ? S.splitFrac * rw : -1);
+  gl.uniform1f(U.uDiff, S.diff ? 1 : 0);
+  gl.uniform1f(U.uCellMm, S.cellMm);
+  gl.uniform3f(U.uLight, 0.40, -0.52, 0.76);
+  gl.uniform1f(U.uNPrim, nPrim);
+  gl.uniform4fv(U.uPrimBox, primBox);
+  gl.uniform4fv(U.uPrimRot, primRot);
+  gl.uniform4fv(U.uPrimTint, primTint);
+  gl.uniform1f(U.uNTok, nTok);
+  gl.uniform4fv(U.uTok, tokArr);
+  gl.uniform4fv(U.uTokTint, tokTint);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+/* ===================================================================
+ * HUD and readout
+ * =================================================================== */
+const frames = [];
+function drawHud(v) {
+  const w = hudc.width, h = hudc.height;
+  hud.clearRect(0, 0, w, h);
+  const pxPerMm = w / S.viewW;
+  // Nadir crosshair: without it there is no way to tell whether the
+  // displacement really is radial about the right point.
+  const nx = (v.eye[0] - v.origin[0]) * pxPerMm;
+  const ny = (v.eye[1] - v.origin[1]) * pxPerMm;
+  if (nx > -40 && nx < w + 40 && ny > -40 && ny < h + 40) {
+    hud.strokeStyle = "rgba(124,196,255,.85)";
+    hud.lineWidth = 1;
+    hud.beginPath();
+    hud.moveTo(nx - 11, ny); hud.lineTo(nx + 11, ny);
+    hud.moveTo(nx, ny - 11); hud.lineTo(nx, ny + 11);
+    hud.arc(nx, ny, 7, 0, Math.PI * 2);
+    hud.stroke();
+    hud.fillStyle = "rgba(124,196,255,.85)";
+    hud.font = "11px ui-monospace, monospace";
+    hud.fillText("nadir", nx + 13, ny + 4);
+  }
+  // Scale bar in cells.
+  const cellsPx = S.cellMm * pxPerMm;
+  hud.strokeStyle = "rgba(231,234,240,.6)";
+  hud.fillStyle = "rgba(231,234,240,.6)";
+  hud.beginPath();
+  hud.moveTo(14, h - 18); hud.lineTo(14 + cellsPx * 5, h - 18);
+  for (let i = 0; i <= 5; i++) {
+    hud.moveTo(14 + cellsPx * i, h - 23); hud.lineTo(14 + cellsPx * i, h - 13);
+  }
+  hud.stroke();
+  hud.font = "11px ui-monospace, monospace";
+  hud.fillText("5 cells = " + (S.cellMm * 5) + " mm", 14, h - 26);
+  if (S.split) {
+    const x = S.splitFrac * w;
+    hud.strokeStyle = "rgba(255,255,255,.5)";
+    hud.beginPath(); hud.moveTo(x, 0); hud.lineTo(x, h); hud.stroke();
+    hud.fillStyle = "rgba(255,255,255,.75)";
+    hud.fillText("FLAT", x - 42, 16);
+    hud.fillText(S.mode === 1 ? "APPROX" : "PARALLAX", x + 8, 16);
+  }
+  if (S.diff) {
+    const g = hud.createLinearGradient(14, 0, 174, 0);
+    g.addColorStop(0, "#0d1a4d"); g.addColorStop(0.25, "#19b359");
+    g.addColorStop(0.5, "#f2d940"); g.addColorStop(1, "#f23326");
+    hud.fillStyle = g; hud.fillRect(14, 14, 160, 8);
+    hud.fillStyle = "rgba(231,234,240,.8)";
+    hud.fillText("approximation error  0", 14, 36);
+    hud.fillText("8 px", 150, 36);
+  }
+}
+
+function readout(v) {
+  const o = [];
+  const H = v.H, cell = S.cellMm;
+  // Worst-case displacement in this frame: the tallest layer, at the
+  // farthest corner of the image from the nadir. This is the number that
+  // decides whether the whole idea is worth building -- if the tallest
+  // roof on the table moves by a millimetre, nobody will see it.
+  const corners = [[0, 0], [rw, 0], [0, rh], [rw, rh]].map(([x, y]) => {
+    const mx = v.origin[0] + x * v.mmPerPx, my = v.origin[1] + y * v.mmPerPx;
+    return Math.hypot(mx - v.eye[0], my - v.eye[1]);
+  });
+  const rMax = Math.max.apply(null, corners);
+  const hMax = tallest * cell;
+  const disp = hMax >= H ? Infinity : hMax * rMax / (H - hMax);
+  const err = rMax * hMax * hMax / (H * (H + hMax));
+  const p50 = median(frames), p95 = pct(frames, 0.95);
+
+  o.push(`<b>render</b>      ${rw} x ${rh} px   dpr ${(window.devicePixelRatio || 1).toFixed(2)}`);
+  o.push(`<b>scale</b>       ${v.mmPerPx.toFixed(3)} mm/px, ${(S.viewW / cell).toFixed(1)} cells across`);
+  o.push(`<b>eye</b>         ${(H / 10).toFixed(0)} cm up, nadir ${rMax.toFixed(0)} mm from the far corner`);
+  o.push(`<b>tallest</b>     ${tallest.toFixed(1)} cells = ${hMax.toFixed(0)} mm of table height`);
+  o.push(`<b>max shift</b>   ${fmtMm(disp)}  = ${(disp / cell).toFixed(2)} cells = ${(disp / v.mmPerPx).toFixed(0)} px`);
+  o.push(`<b>approx err</b>  ${err.toFixed(2)} mm = ${(err / v.mmPerPx).toFixed(2)} px ${verdictErr(err / v.mmPerPx)}`);
+  o.push(`<b>primitives</b>  ${nPrim} boxes + ${nTok} tokens   (max ${MAXP})`);
+  o.push(`<b>uniforms</b>    ${UNIFORM_VECS} frag vec4 available`);
+  o.push(`<b>frame</b>       ${p50.toFixed(2)} ms p50, ${p95.toFixed(2)} ms p95  ${vsyncNote(p50)}`);
+  if (benchResult) o.push(`<b>benchmark</b>   ${benchResult}`);
+  if (fail.length) o.push(`<span class="bad">${fail.join("\n")}</span>`);
+  el("readout").innerHTML = o.join("\n");
+}
+function fmtMm(x) { return Number.isFinite(x) ? x.toFixed(1) + " mm" : "infinite (layer is at or above the eye)"; }
+function verdictErr(px) {
+  if (px < 0.5) return '<span class="good">(sub-pixel: the approximation is indistinguishable)</span>';
+  if (px < 2) return '<span class="warn">(visible on a close look)</span>';
+  return '<span class="bad">(clearly wrong: use the exact form)</span>';
+}
+function vsyncNote(ms) {
+  return ms > 0 && ms < 18 ? '<span class="good">(at vsync)</span>'
+       : ms >= 18 ? '<span class="warn">(below 60fps -- run the benchmark)</span>' : "";
+}
+function median(a) { return pct(a, 0.5); }
+function pct(a, f) {
+  if (!a.length) return 0;
+  const s = a.slice().sort((x, y) => x - y);
+  return s[Math.min(s.length - 1, Math.floor(s.length * f))];
+}
+
+/* ===================================================================
+ * Benchmark
+ * -------------------------------------------------------------------
+ * requestAnimationFrame is vsync-capped, so frame deltas cannot tell a
+ * 2ms frame from a 15ms one -- both read as 16.7. To get the real
+ * per-frame GPU cost this draws the SAME frame many times back to back
+ * and reads one pixel afterwards, which forces the pipeline to drain
+ * before the clock is read. The quotient is what the hardware would
+ * actually spend per frame, and therefore what decides whether this
+ * survives at projector resolution.
+ */
+let benchResult = "";
+function benchmark() {
+  if (!prog) return;
+  const v = viewUniforms();
+  const px = new Uint8Array(4);
+  for (let i = 0; i < 20; i++) draw(v);          // warm up
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const K = 40;
+  const t0 = performance.now();
+  for (let i = 0; i < K; i++) draw(v);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const per = (performance.now() - t0) / K;
+  const fps = 1000 / per;
+  const cls = per < 8 ? "good" : per < 16.7 ? "warn" : "bad";
+  const note = per < 8 ? "comfortable" : per < 16.7 ? "fits 60fps with little headroom"
+             : "will not hold 60fps at this resolution";
+  benchResult = `<span class="${cls}">${per.toFixed(2)} ms/frame = ${fps.toFixed(0)} fps ` +
+                `at ${rw}x${rh} with ${nPrim} boxes -- ${note}</span>`;
+}
+el("bench").addEventListener("click", benchmark);
+
+/* ===================================================================
+ * Keyboard control
+ * -------------------------------------------------------------------
+ * The projector is fed by casting this laptop's screen, so judging the
+ * effect means standing at the TABLE while the laptop is somewhere else,
+ * and going fullscreen hides the control panel that the sliders live in.
+ * Every setting that matters while looking at the table is therefore also
+ * a key, and the keys work in fullscreen.
+ * =================================================================== */
+const KEYS = [
+  ["up / down", "projector height, 5 cm at a time"],
+  ["left / right", "grid cell size on the table"],
+  ["f", "fullscreen"],
+  ["s", "split against flat"],
+  ["d", "false-colour the approximation error"],
+  ["r", "roofs / upper layers on and off"],
+  ["p", "auto-pan"],
+  ["m", "exact / approximate / flat"],
+  ["1 - 3", "scene"],
+  ["0", "reset the projector to 50 cm, centred"],
+  ["h or ?", "this list"],
+];
+let helpUntil = 0;
+
+function bump(key, delta, lo, hi) {
+  S[key] = Math.min(hi, Math.max(lo, S[key] + delta));
+  const el = document.getElementById(key);
+  if (el) { el.value = S[key]; el.dispatchEvent(new Event("input")); }
+}
+
+window.addEventListener("keydown", (e) => {
+  if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+  const k = e.key.toLowerCase();
+  const sceneKeys = Object.keys(SCENES);
+  let handled = true;
+  switch (k) {
+    case "arrowup":    bump("eyeH", 5, 20, 400); eyeSel.value = "custom"; break;
+    case "arrowdown":  bump("eyeH", -5, 20, 400); eyeSel.value = "custom"; break;
+    case "arrowright": bump("cellMm", 1, 15, 80); buildScene(); break;
+    case "arrowleft":  bump("cellMm", -1, 15, 80); buildScene(); break;
+    case "f":  el("fs").click(); break;
+    case "s":  S.split = !S.split; el("split").checked = S.split; break;
+    case "d":  S.diff = !S.diff; el("diff").checked = S.diff; break;
+    case "r":  S.roofOn = !S.roofOn; el("roofOn").checked = S.roofOn; buildScene(); break;
+    case "p":  S.autopan = !S.autopan; el("autopan").checked = S.autopan; break;
+    case "m":  S.mode = (S.mode + 1) % 3; el("mode").value = String(S.mode); break;
+    case "0":  S.eyeH = 50; S.eyeX = 0; S.eyeY = 0;
+               for (const id of ["eyeH", "eyeX", "eyeY"]) {
+                 el(id).value = S[id]; el(id).dispatchEvent(new Event("input"));
+               }
+               eyeSel.value = "0"; break;
+    case "h": case "?": helpUntil = helpUntil > performance.now() ? 0
+                                  : performance.now() + 15000; break;
+    case "b":  benchmark(); break;
+    default:
+      if (k >= "1" && k <= String(sceneKeys.length)) {
+        S.scene = sceneKeys[parseInt(k, 10) - 1];
+        sceneSel.value = S.scene;
+        buildScene();
+      } else handled = false;
+  }
+  if (handled) e.preventDefault();
+});
+
+/* The readings that matter while standing at the table, drawn large
+ * enough to read from there rather than only in the side panel. */
+function drawOverlay(v) {
+  const w = hudc.width;
+  const fs = !!document.fullscreenElement;
+  hud.font = `${fs ? 15 : 12}px ui-monospace, monospace`;
+  hud.textAlign = "right";
+  const cap = tallest * S.cellMm;
+  const disp = cap >= v.H ? Infinity : cap * (S.viewW / 2) / (v.H - cap);
+  const lines = [
+    `projector ${(v.H / 10).toFixed(0)} cm`,
+    `cell ${S.cellMm} mm`,
+    `tallest layer ${tallest.toFixed(1)} cells`,
+    Number.isFinite(disp)
+      ? `shift at the edge ${(disp / S.cellMm).toFixed(2)} cells`
+      : `shift at the edge: unbounded`,
+    S.mode === 2 ? "FLAT" : S.mode === 1 ? "APPROXIMATE" : "",
+  ].filter(Boolean);
+  hud.fillStyle = "rgba(0,0,0,.45)";
+  const lh = fs ? 20 : 16;
+  hud.fillRect(w - 250, 6, 244, lines.length * lh + 8);
+  hud.fillStyle = "rgba(231,234,240,.92)";
+  lines.forEach((t, i) => hud.fillText(t, w - 14, 24 + i * lh));
+
+  if (performance.now() < helpUntil) {
+    hud.textAlign = "left";
+    hud.fillStyle = "rgba(0,0,0,.6)";
+    hud.fillRect(14, 48, 330, KEYS.length * lh + 16);
+    hud.fillStyle = "rgba(231,234,240,.92)";
+    KEYS.forEach(([key, what], i) => {
+      hud.fillText(key.padEnd(14) + what, 26, 70 + i * lh);
+    });
+  }
+  hud.textAlign = "left";
+}
+
+/* =================================================================== */
+let last = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = now - last; last = now;
+  if (dt > 0 && dt < 500) { frames.push(dt); if (frames.length > 120) frames.shift(); }
+  if (!prog) { readout({ H: S.eyeH * 10, mmPerPx: 1, origin: [0, 0], eye: [0, 0] }); return; }
+  ensureScene();
+  if (S.autopan) S.pan += dt * 0.08 * S.cellMm / 40;
+  const v = viewUniforms();
+  draw(v);
+  drawHud(v);
+  drawOverlay(v);
+  readout(v);
+}
+
+resize();
+ensureScene();
+if (prog) requestAnimationFrame(frame);
+else {
+  el("readout").innerHTML = '<span class="bad">' + fail.join("\n") + "</span>";
+}
+
+/* Every control is also settable from the query string
+ * (index.html?eyeH=78&eyeY=70&scene=1&split=1), so a particular view can
+ * be reproduced exactly -- in a bug report, in the README, or by a
+ * headless screenshot -- instead of described as a list of sliders to
+ * drag. Applied before the first frame. */
+(function applyQuery() {
+  const q = new URLSearchParams(location.search);
+  if (![...q.keys()].length) return;
+  if (q.has("scene")) {
+    const keys = Object.keys(SCENES);
+    const v = q.get("scene");
+    const k = /^\d+$/.test(v) ? keys[Math.min(keys.length - 1, +v)]
+                              : keys.find((n) => n.toLowerCase().includes(v.toLowerCase()));
+    if (k) { S.scene = k; sceneSel.value = k; }
+  }
+  for (const [k, def] of Object.entries(S)) {
+    if (k === "scene" || !q.has(k)) continue;
+    const raw = q.get(k);
+    S[k] = typeof def === "boolean" ? raw !== "0" && raw !== "false" : parseFloat(raw);
+    const c = el(k);
+    if (c) {
+      if (c.type === "checkbox") c.checked = S[k];
+      else c.value = S[k];
+      const o = el(k + "v");
+      if (o) c.dispatchEvent(new Event("input"));
+    }
+  }
+  if (q.has("eyeH") || q.has("eyeX") || q.has("eyeY")) eyeSel.value = "custom";
+  if (q.has("mode")) el("mode").value = String(S.mode);
+  if (q.has("res")) { el("res").value = S.res = q.get("res"); }
+  buildScene(); builtCell = S.cellMm; resize();
+})();
+
+/* A self-test for headless checking: index.html?selftest=1 compiles the
+ * shader, renders one frame and writes PASS/FAIL into the DOM, so a CI
+ * or a "did I break the shader" check does not need a human looking at a
+ * picture. */
+if (/[?&]selftest=1/.test(location.search)) {
+  const out = [];
+  out.push(fail.length ? "FAIL compile: " + fail.join(" | ") : "PASS compile");
+  if (prog) {
+    resize();
+    const v = viewUniforms();
+    draw(v);
+    const px = new Uint8Array(4);
+    gl.readPixels(Math.floor(rw / 2), Math.floor(rh / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    out.push("PASS render centre=" + [px[0], px[1], px[2]].join(","));
+    out.push("glerror=" + gl.getError());
+    out.push("MAXP=" + MAXP + " nPrim=" + nPrim + " nTok=" + nTok + " uvec=" + UNIFORM_VECS);
+  }
+  const d = document.createElement("pre");
+  d.id = "selftest";
+  d.textContent = out.join("\n");
+  document.body.appendChild(d);
+  console.log("SELFTEST " + out.join(" | "));
+}
+</script>
+</body>
+</html>

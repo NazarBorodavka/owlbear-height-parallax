@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Height Layers panel smoke test</title>
+<!-- Redirects the panel's SDK import to the mock. extension/main.js is
+     loaded byte-for-byte as it ships; only what it imports changes. -->
+<script type="importmap">
+{ "imports": { "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm": "./obr-mock.mjs" } }
+</script>
+<link rel="stylesheet" href="../../extension/style.css">
+<style>
+  #results { position: fixed; inset: auto 0 0 0; max-height: 55vh; overflow: auto;
+    background: #0d0f13; color: #cfd6e4; font: 11px/1.5 ui-monospace, monospace;
+    padding: 8px 10px; border-top: 2px solid #7cc4ff; white-space: pre-wrap; }
+  .pass { color: #8ce99a; } .fail { color: #ff7a7a; font-weight: 700; }
+</style>
+</head>
+<body>
+<pre id="results">running...</pre>
+<script type="module" src="./harness.mjs"></script>
+</body>
+</html>

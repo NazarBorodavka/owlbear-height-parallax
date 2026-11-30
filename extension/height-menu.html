@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Set height</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  /* The embed is 96px tall inside Owlbear's own context menu, so it gets
+     its own compact layout rather than the panel's. */
+  body { padding: 7px 9px; background: transparent; }
+  main { padding: 0; overflow: visible; }
+  .quick { margin: 0; }
+  .cur { color: var(--dim); font-size: 11px; margin: 0 0 6px; }
+  .cur b { color: var(--ink); font-weight: 600; }
+</style>
+</head>
+<body>
+<p class="cur" id="cur">Reading selection...</p>
+<div class="quick" id="quick"></div>
+<script type="module" src="height-menu.js"></script>
+</body>
+</html>
