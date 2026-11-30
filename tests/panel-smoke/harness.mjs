@@ -433,9 +433,11 @@ check("it aligns to the map the GM already placed",
 const importBtn = importButton();
 check("the import button is offered", !!importBtn && !importBtn.disabled);
 importBtn.click();
-// 3 floors x (2 walls + 1 furniture occluder + 1 door).
-await waitFor("the walls to be created",
-  () => [...mock.store.items.values()].filter((i) => i.type === "WALL").length >= 12);
+/* Wait for the whole import, not just the walls: the layer settings are
+ * written after them, so checking the config as soon as the walls appear
+ * reads whatever was there before. */
+await waitFor("the import to finish",
+  () => /Imported 3 floor\(s\)/.test($("#status").textContent));
 
 const walls = [...mock.store.items.values()].filter((i) => i.type === "WALL");
 check("walls, occluders and doors are created for every floor",
@@ -491,15 +493,56 @@ input2.dispatchEvent(new Event("change"));
 const btn2 = await waitFor("the re-import button",
   () => { const b = importButton(); return b && !b.disabled ? b : null; });
 btn2.click();
-await waitFor("the re-import to replace the old walls",
-  () => [...mock.store.items.values()]
-    .filter((i) => i.type === "WALL" && i.metadata[WALL_KEY]).length === 4);
+await waitFor("the re-import to finish",
+  () => /Imported 1 floor\(s\)/.test($("#status").textContent));
 const walls2 = [...mock.store.items.values()].filter((i) => i.type === "WALL");
 check("a re-import replaces the previous import rather than stacking it",
       walls2.filter((w) => w.metadata[WALL_KEY]).length === 4,
       `${walls2.filter((w) => w.metadata[WALL_KEY]).length} imported walls remain`);
 check("and leaves walls the GM drew by hand alone",
       !!mock.store.items.get("hand-drawn"));
+
+/* --- a failed import has to say why ------------------------------- */
+/* The Owlbear host rejects across a postMessage boundary and does not
+ * always reject with an Error, so `${e.message}` produced the single
+ * word "undefined" -- no reason, no step, cause discarded. */
+for (const [reason, expect] of [
+  [undefined, /gave no reason/],
+  ["the scene is read only", /read only/],
+  [{ error: "permission denied" }, /permission denied/],
+  [new Error("boom"), /boom/],
+]) {
+  mock.failNextAddItems(reason);
+  const input3 = await waitFor("the file picker",
+    () => document.querySelector("#importBody input[type=file]"));
+  const dt3 = new DataTransfer();
+  dt3.items.add(new File([uvtt(0)], "Tavern_00.dd2vtt", { type: "application/json" }));
+  input3.files = dt3.files;
+  input3.dispatchEvent(new Event("change"));
+  const b3 = await waitFor("the import button",
+    () => { const b = importButton(); return b && !b.disabled ? b : null; });
+  b3.click();
+  await waitFor("the failure to be reported",
+    () => /Import failed/.test($("#status").textContent));
+  const msg = $("#status").textContent;
+  check(`a rejection of ${JSON.stringify(reason && reason.message || reason)} is explained`,
+        expect.test(msg) && !/undefined/.test(msg), msg);
+  check("and it names the step that failed", /adding \d+ wall/.test(msg), msg);
+}
+
+// Leave the scene in a good state for the checks that follow.
+{
+  const input4 = document.querySelector("#importBody input[type=file]");
+  const dt4 = new DataTransfer();
+  dt4.items.add(new File([uvtt(0)], "Tavern_00.dd2vtt", { type: "application/json" }));
+  input4.files = dt4.files;
+  input4.dispatchEvent(new Event("change"));
+  const b4 = await waitFor("the import button again",
+    () => { const b = importButton(); return b && !b.disabled ? b : null; });
+  b4.click();
+  await waitFor("the recovery import",
+    () => /Imported 1 floor/.test($("#status").textContent));
+}
 
 /* --- extracting floor artwork out of the .dd2vtt ------------------- */
 /* Dungeon Alchemist's Universal VTT export writes no separate image

@@ -23,7 +23,8 @@ const store = { metadata: {}, items: new Map(), selection: [], ready: true,
                 // 1600x900 px of screen at half zoom = 3200x1800 scene
                 // units, with the top-left of the view at scene (400, 300).
                 viewport: { w: 1600, h: 900, x: 400, y: 300, scale: 2 },
-                syncMine: false, syncOthers: false };
+                syncMine: false, syncOthers: false,
+                failAddItems: null };
 export const mock = {
   store,
   seedMetadata(m) { Object.assign(store.metadata, m); },
@@ -44,6 +45,7 @@ export const mock = {
     for (const cb of listeners.party) cb(partyPayload());
   },
   setViewport(v) { Object.assign(store.viewport, v); },
+  failNextAddItems(reason) { store.failAddItems = { reason }; },
   /* A second listener on scene metadata stands in for the same scene open
    * in another tab: the SDK broadcasts metadata changes to every client,
    * so anything that reaches this listener would reach that tab. */
@@ -152,6 +154,18 @@ const OBR = {
     },
     items: {
       async addItems(items) {
+        /* The host rejects across a postMessage boundary and does not
+         * always reject with an Error. Reproducing that is the only way
+         * to prove the panel reports something useful rather than the
+         * word "undefined", which is what it used to do. */
+        // Boxed, because `undefined` is itself one of the rejection
+        // values worth reproducing -- it is the one that produced the
+        // original "Import failed: undefined".
+        if (store.failAddItems) {
+          const { reason } = store.failAddItems;
+          store.failAddItems = null;
+          throw reason;
+        }
         for (const it of items) store.items.set(it.id, clone(it));
         for (const cb of listeners.items) cb([...store.items.values()]);
       },

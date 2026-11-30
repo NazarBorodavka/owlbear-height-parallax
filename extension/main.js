@@ -44,6 +44,40 @@ import {
 
 const $ = (id) => document.getElementById(id);
 
+/* Turn whatever was thrown into something a GM can act on.
+ *
+ * `${describeError(e)}` is not good enough: the Owlbear host rejects across a
+ * postMessage boundary and does not always reject with an Error, so a
+ * failed import once reported itself as the single word "undefined" --
+ * no reason, no clue which step, and the real cause discarded. Anything
+ * that is not an Error is kept rather than stringified into nothing, and
+ * the raw value always goes to the console as well. */
+function describeError(e) {
+  if (e === undefined || e === null) return "the host gave no reason";
+  if (typeof e === "string") return e;
+  if (typeof e === "object") {
+    for (const k of ["message", "error", "reason", "detail"]) {
+      if (typeof e[k] === "string" && e[k]) return e[k];
+    }
+    try {
+      const j = JSON.stringify(e);
+      if (j && j !== "{}") return j;
+    } catch { /* circular; fall through */ }
+  }
+  return String(e);
+}
+
+/* Run one step of a multi-step operation, so a failure says WHICH step
+ * failed instead of only that something did. */
+async function step(label, fn) {
+  try {
+    return await fn();
+  } catch (e) {
+    console.error(`Height Layers: ${label} failed`, e);
+    throw new Error(`${label}: ${describeError(e)}`);
+  }
+}
+
 let cfg = defaultConfig();
 let sceneReady = false;
 let selection = [];          // item ids
@@ -194,7 +228,7 @@ async function syncVisibility() {
       await OBR.scene.items.updateItems(plan.show, (drafts) => drafts.forEach(applyShow));
     }
   } catch (e) {
-    setStatus(`Could not apply layer visibility: ${e.message}`, "bad");
+    setStatus(`Could not apply layer visibility: ${describeError(e)}`, "bad");
   } finally {
     applying = false;
   }
@@ -226,7 +260,7 @@ async function showEverything() {
     await OBR.scene.items.updateItems(ids, (drafts) => drafts.forEach(applyShow));
     setStatus(`Restored ${ids.length} item(s) and switched every layer off.`);
   } catch (e) {
-    setStatus(`Could not restore hidden items: ${e.message}`, "bad");
+    setStatus(`Could not restore hidden items: ${describeError(e)}`, "bad");
   }
 }
 
@@ -241,7 +275,7 @@ async function saveConfig(mutate) {
     // other extension's keys -- including the tracker's -- untouched.
     await OBR.scene.setMetadata({ [CONFIG_KEY]: cfg });
   } catch (e) {
-    setStatus(`Could not save to the scene: ${e.message}`, "bad");
+    setStatus(`Could not save to the scene: ${describeError(e)}`, "bad");
   }
 }
 
@@ -262,7 +296,7 @@ async function setItemHeights(ids, height) {
     setStatus(height ? `Set ${ids.length} item(s) to ${fmtH(height)}.`
                      : `Returned ${ids.length} item(s) to ground level.`);
   } catch (e) {
-    setStatus(`Could not set the height: ${e.message}`, "bad");
+    setStatus(`Could not set the height: ${describeError(e)}`, "bad");
   }
   await refreshSelection();
 }
@@ -296,7 +330,7 @@ async function setItemLayer(ids, slot) {
       ? `${ids.length} item(s) no longer belong to a layer.`
       : `${ids.length} item(s) now belong to ${cfg.layers[slot].label}.`);
   } catch (e) {
-    setStatus(`Could not set the layer: ${e.message}`, "bad");
+    setStatus(`Could not set the layer: ${describeError(e)}`, "bad");
   }
   await refreshSelection();
 }
@@ -485,7 +519,7 @@ async function onFilesChosen(files) {
     try {
       parsed.push({ name: f.name, doc: parseUvtt(await f.text(), f.name) });
     } catch (e) {
-      errors.push(e instanceof UvttError ? e.message : `${f.name}: ${e.message}`);
+      errors.push(e instanceof UvttError ? e.message : `${f.name}: ${describeError(e)}`);
     }
   }
   pendingFiles = parsed;
@@ -506,7 +540,7 @@ async function findAlignTarget(doc) {
   try {
     if (selItems.length === 1) candidates = selItems;
     else {
-      const maps = await OBR.scene.items.getItems((it) => it.layer === "MAP");
+      const maps = allItems.filter((it) => it.layer === "MAP");
       if (maps.length === 1) candidates = maps;
     }
     if (!candidates.length) return null;
@@ -584,7 +618,7 @@ async function extractArtwork() {
   try {
     files = withArt.map(floorImageFile);
   } catch (e) {
-    setStatus(`Could not read the artwork: ${e.message}`, "bad");
+    setStatus(`Could not read the artwork: ${describeError(e)}`, "bad");
     return;
   }
   try {
@@ -609,7 +643,7 @@ async function extractArtwork() {
       document.body.append(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     }
-    setStatus(`Could not add to the image library (${e.message}), so the `
+    setStatus(`Could not add to the image library (${describeError(e)}), so the `
       + `${files.length} floor image(s) were downloaded instead. Drag them `
       + `into Owlbear, then press "Bind floor artwork".`);
   }
@@ -647,12 +681,22 @@ async function runImport() {
   const { target, floors } = importPlan;
   setStatus(`Importing ${floors.length} floor(s)...`);
   try {
+    if (!(target.dpi > 0)) {
+      throw new Error(`the scene's grid size came back as ${target.dpi}`);
+    }
+
     // Replace, don't accumulate: a second import of the same map must not
     // leave the first import's walls behind, and must leave walls the GM
     // drew by hand completely alone. The stamp is what tells them apart.
-    const existing = await OBR.scene.items.getItems(
-      (it) => !!(it.metadata && it.metadata[WALL_KEY]));
-    if (existing.length) await OBR.scene.items.deleteItems(existing.map((it) => it.id));
+    /* From the cached item list rather than a fresh filtered query: the
+     * cache is kept current by items.onChange, so this is both a round
+     * trip saved and one less thing that can fail between the GM pressing
+     * the button and the walls appearing. */
+    const existing = allItems.filter((it) => it.metadata && it.metadata[WALL_KEY]);
+    if (existing.length) {
+      await step(`removing ${existing.length} previously imported wall(s)`, () =>
+        OBR.scene.items.deleteItems(existing.map((it) => it.id)));
+    }
 
     const toAdd = [];
     floors.forEach((f, slot) => {
@@ -689,13 +733,29 @@ async function runImport() {
             .build());
       }
     });
-    if (toAdd.length) await OBR.scene.items.addItems(toAdd);
+    /* A single non-finite coordinate makes the host reject the whole
+     * batch, and it rejects without saying which item or why. Catching it
+     * here names the cause instead -- it means the grid size or the map's
+     * bounds came back unusable, not that the file was bad. */
+    const broken = toAdd.find((it) =>
+      it.points.some((pt) => !Number.isFinite(pt.x) || !Number.isFinite(pt.y)));
+    if (broken) {
+      throw new Error(`"${broken.name}" came out at a non-numeric position `
+        + `(grid size ${target.dpi}, map corner `
+        + `${target.offset.x}, ${target.offset.y}) - the map's size or the `
+        + `scene's grid could not be measured`);
+    }
+
+    if (toAdd.length) {
+      await step(`adding ${toAdd.length} wall(s)`, () =>
+        OBR.scene.items.addItems(toAdd));
+    }
 
     const byLayer = new Map();
     for (const it of toAdd) byLayer.set(it.metadata[WALL_KEY].layer,
       [...(byLayer.get(it.metadata[WALL_KEY].layer) || []), it.id]);
 
-    await saveConfig((c) => {
+    await step("saving the layer settings", () => saveConfig((c) => {
       floors.forEach((f, slot) => {
         c.layers[slot] = {
           ...c.layers[slot],
@@ -709,7 +769,7 @@ async function runImport() {
           wallItemIds: byLayer.get(slot) || [],
         };
       });
-    });
+    }));
     const doors = toAdd.filter((i) => i.metadata[WALL_KEY].kind === "door").length;
     setStatus(`Imported ${floors.length} floor(s), ${toAdd.length - doors} wall(s) `
       + `and ${doors} door(s).`);
@@ -720,7 +780,8 @@ async function runImport() {
     pendingFiles = [];
     renderAll();
   } catch (e) {
-    setStatus(`Import failed: ${e.message}`, "bad");
+    console.error("Height Layers: import failed", e);
+    setStatus(`Import failed - ${describeError(e)}`, "bad");
   }
 }
 
@@ -1217,7 +1278,7 @@ async function onSceneReady(ready) {
     await refreshSelection();
     setStatus(`Ready. ${role === "GM" ? "" : "Some changes may need GM permissions."}`.trim());
   } catch (e) {
-    setStatus(`Could not read the scene: ${e.message}`, "bad");
+    setStatus(`Could not read the scene: ${describeError(e)}`, "bad");
   }
 }
 
