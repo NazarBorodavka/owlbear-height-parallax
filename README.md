@@ -46,6 +46,12 @@ bash tools/test.sh               # pure logic: the formulas, the save format,
 bash tests/run-panel-smoke.sh    # the real panel against a mock SDK, in headless Chrome
 ```
 
+The suite also validates `extension/manifest.json` against Owlbear's own
+limits (name 45 characters, description 128, version 16) and against its
+path rule. Those are enforced by the host at the moment someone pastes
+the URL into "Add a custom extension", so without that check a manifest
+can deploy green and still refuse to install.
+
 `tools/test.sh` is what CI runs too, so the two cannot drift. It passes
 globs rather than directories: `node --test lib/ extension/` works on
 recent Node and fails on Node 22, which treats the directory as a module

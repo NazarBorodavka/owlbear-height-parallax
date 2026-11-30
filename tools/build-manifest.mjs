@@ -27,6 +27,7 @@
 import { cpSync, readFileSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { validateManifest } from "./manifest-schema.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "..", "extension");
@@ -62,6 +63,17 @@ if (manifest.action) {
   manifest.action.popover = abs(manifest.action.popover);
 }
 if (manifest.background_url) manifest.background_url = abs(manifest.background_url);
+
+/* Checked after the rewrite as well as before it: the deploy is the last
+ * point at which a manifest Owlbear will refuse can still be stopped.
+ * Publishing an invalid one succeeds at every step and fails only when
+ * somebody tries to install it. */
+const problems = validateManifest(manifest, "built manifest.json");
+if (problems.length) {
+  console.error("This manifest would be rejected by Owlbear:\n");
+  for (const p of problems) console.error("  " + p);
+  process.exit(1);
+}
 
 writeFileSync(join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 
