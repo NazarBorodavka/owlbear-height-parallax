@@ -16,6 +16,7 @@ export const spy = {
   itemFieldWrites: new Set(), // every item field an update actually changed
   contextMenus: [],
   uploads: [],
+  pickerCalls: [],
 };
 
 const store = { metadata: {}, items: new Map(), selection: [], ready: true,
@@ -24,7 +25,7 @@ const store = { metadata: {}, items: new Map(), selection: [], ready: true,
                 // units, with the top-left of the view at scene (400, 300).
                 viewport: { w: 1600, h: 900, x: 400, y: 300, scale: 2 },
                 syncMine: false, syncOthers: false,
-                failAddItems: null };
+                failAddItems: null, pickerReturns: [] };
 export const mock = {
   store,
   seedMetadata(m) { Object.assign(store.metadata, m); },
@@ -46,6 +47,7 @@ export const mock = {
   },
   setViewport(v) { Object.assign(store.viewport, v); },
   failNextAddItems(reason) { store.failAddItems = { reason }; },
+  queuePickedImages(images) { store.pickerReturns = images; },
   /* A second listener on scene metadata stands in for the same scene open
    * in another tab: the SDK broadcasts metadata changes to every client,
    * so anything that reaches this listener would reach that tab. */
@@ -83,6 +85,12 @@ export const buildPath = () => builder({ type: "PATH", layer: "DRAWING" });
 export const buildLine = () => builder({ type: "LINE", layer: "DRAWING" });
 export const buildShape = () => builder({ type: "SHAPE", layer: "DRAWING" });
 export const Command = { MOVE: 0, LINE: 1, QUAD: 2, CONIC: 3, CUBIC: 4, CLOSE: 5 };
+/* buildImage takes an ImageContent (which carries a real url) and an
+ * ImageGrid. That url is the thing uploadImages cannot give back and
+ * downloadImages can, which is why placing artwork goes through the
+ * picker. */
+export const buildImage = (image, grid) =>
+  builder({ type: "IMAGE", layer: "MAP", image, grid });
 /* ImageUpload is an asset-library entry, not a scene item: it has no
  * position, which is exactly why floor artwork cannot be placed
  * automatically and has to be dragged in. */
@@ -131,6 +139,12 @@ const OBR = {
     },
   },
   assets: {
+    /* The picker. Returns what the test queued, standing in for the GM
+     * choosing images out of their library. */
+    async downloadImages(multiple, defaultSearch, typeHint) {
+      spy.pickerCalls.push({ multiple, defaultSearch, typeHint });
+      return store.pickerReturns.splice(0);
+    },
     async uploadImages(images, typeHint) {
       spy.uploads.push(...images.map((i) => ({
         name: i.name, dpi: i.dpi, typeHint,

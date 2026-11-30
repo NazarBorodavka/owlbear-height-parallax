@@ -152,13 +152,13 @@ the filename**, not read from the file — no VTT format carries elevation
 
 **In Owlbear**
 
-3. Put the **ground floor image** on the scene as a map, and make sure
-   one square of the map lines up with one square of the scene grid. The
-   import checks this and warns if the map is more than 2% off, because
-   walls aligned to a mis-scaled map land in visibly wrong places.
-4. **Click the map image to select it.** The import aligns the walls to
-   its top-left corner, so it needs to know which item is the map. (If
-   the scene has exactly one map-layer item, it will find it on its own.)
+3. *(Optional)* If you already have the ground floor image on the scene,
+   make sure one square of it lines up with one square of the scene grid
+   — the import warns if it is more than 2% off, because walls aligned to
+   a mis-scaled map land in visibly wrong places. **Click it to select
+   it** so the import knows what to align to. (With exactly one map-layer
+   item it will find it on its own; with none, it places everything from
+   the scene's top-left corner instead.)
 5. Open **Import a Dungeon Alchemist map** in the panel and set **Height
    of one storey** — how many grid cells tall each floor is. Floor *k*
    ends up at *k* × that.
@@ -188,17 +188,19 @@ what a previous import created and leaves walls you drew by hand alone.
 
 ### Making the artwork swap with the floor
 
-8. Press **Extract N floor image(s)**. Each floor's picture comes out of
-   its `.dd2vtt` and into your Owlbear image library, named after its
-   floor and at the resolution the file declares.
-9. Drag each one onto the scene, aligned with the ground floor.
-10. Press **Bind floor artwork**. It matches the images back to their
-    layers by name, in one go.
+8. Press **Add N floor image(s)**. Each floor's picture comes out of its
+   `.dd2vtt`, is uploaded at the resolution the file declares, and
+   Owlbear's image picker opens filtered to them.
+9. Select them all in that picker. They are placed at the same corner as
+   the walls and bound to their layers automatically.
 
 After that, toggling a layer in the strip swaps the picture. Exactly one
 floor's artwork is ever visible, and nothing else has to be touched. (You
 can also bind by hand: select an image and use the *"Belongs to a floor"*
 buttons in **Set a height**.)
+
+You do not need a map on the scene first — with no map, everything is
+placed from the scene's top-left corner and the artwork lands on it.
 
 Two different rules produce that between them, which is why binding is a
 separate action from setting a height:
@@ -213,10 +215,13 @@ A mini standing on a roof is deliberately *not* a member of it: it keeps
 the roof's height and stays visible when the roof is hidden, because it
 is still standing there. Artwork is part of its floor; a token is not.
 
-**Why step 9 is still by hand.** Owlbear's `ImageUpload` carries no
+**Why the picker appears at all.** Owlbear's `ImageUpload` carries no
 position and `OBR.assets.uploadImages` returns nothing, so an extension
-can fill your image library but cannot place a positioned item on the
-scene. Everything either side of that drag is automated.
+can fill your image library but cannot place what it put there.
+`downloadImages` — the picker — is the one call that hands back an image
+*with a usable URL*, and an item built from that can be positioned like
+anything else. So the picker is not a step you are being asked to do by
+hand; it is the only way to get the URL back.
 
 **Still rough:** lights import with a flat falloff and a fixed type.
 Making those follow the layer's height is Phase 5, and wants tuning by
@@ -227,6 +232,26 @@ would rather light the scene yourself.
 three things: the wrong item was selected, the map is not scaled so one
 map square equals one grid square, or the files came from two different
 Dungeon Alchemist maps. The preview warns about the second and third.
+
+### Working with a fog extension
+
+Walls, doors and lights are created in the form the **official Dynamic
+Fog** extension reads. The SDK does export `buildWall()` and
+`buildLight()`, but the host refuses to create those item types — vision
+in Owlbear is supplied by an extension reading ordinary drawables, not by
+a native wall type.
+
+**Smoke & Spectre keeps its own walls, doors and elevation in private
+metadata with no published contract**, so nothing here targets it yet. If
+you use it, the panel's **Inspect selection** section is how to change
+that: draw one wall and one door with Smoke, select each, and read the
+keys it wrote. That is the only honest way to target a closed format —
+guessing at another extension's private shapes and writing them is how
+you corrupt someone's scene.
+
+Smoke also has its own `.dd2vtt` import. Using it for walls and lights
+while this extension handles the floors and heights is a perfectly good
+split, and needs no reverse-engineering at all.
 
 ### The parallax spike, on the real table
 

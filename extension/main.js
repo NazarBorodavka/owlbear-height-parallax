@@ -26,7 +26,7 @@
  *     the kind of competition that work was trying to avoid.
  */
 import OBR, {
-  buildPath, buildLine, buildShape, buildImageUpload, Command,
+  buildPath, buildLine, buildShape, buildImage, buildImageUpload, Command,
 } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import {
   CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, TRACKER_RECT_KEY,
@@ -353,6 +353,10 @@ async function refreshSelection() {
     selItems = [];
   }
   renderSelection();
+  // The inspector reads the same selection, so it has to move with it --
+  // without this it only refreshed on a full re-render, which selecting
+  // an item does not cause.
+  renderInspector();
 }
 
 /* ------------------------------------------------------------------ */
@@ -366,6 +370,62 @@ function renderAll() {
   renderSelection();
   renderImport();
   renderProjector();
+  renderInspector();
+}
+
+/* A readout of everything on the selected items, metadata included.
+ *
+ * This exists because some of what this extension has to interoperate
+ * with is closed and undocumented. Smoke & Spectre keeps its walls,
+ * doors and elevation in its own private metadata with no published
+ * contract (HANDOFF 6.7), and the only honest way to target a format
+ * like that is to look at what it actually writes: draw one wall with it,
+ * select the wall, read the keys. Guessing at another extension's private
+ * shapes and writing them is how you corrupt someone's scene.
+ *
+ * It is read-only, and it is just as useful for "why is this token
+ * hidden" as for reverse-engineering a neighbour.
+ */
+function renderInspector() {
+  const body = $("inspectBody");
+  if (!body) return;
+  body.innerHTML = "";
+  if (!selItems.length) {
+    body.innerHTML = `<p class="note">Select an item to see what every `
+      + `extension has stored on it. Useful for teaching this one to work `
+      + `with a fog extension whose format is not published: draw one of `
+      + `its walls, select it, and read the keys.</p>`;
+    return;
+  }
+  const dump = selItems.map((it) => ({
+    name: it.name, id: it.id, type: it.type, layer: it.layer,
+    visible: it.visible, locked: it.locked,
+    attachedTo: it.attachedTo,
+    ...(it.type === "PATH" ? { commands: (it.commands || []).slice(0, 4) } : {}),
+    ...(it.type === "LINE" ? { startPosition: it.startPosition,
+                               endPosition: it.endPosition } : {}),
+    metadata: it.metadata || {},
+  }));
+  const pre = document.createElement("pre");
+  pre.className = "inspect";
+  pre.textContent = JSON.stringify(dump, null, 1);
+  const copy = document.createElement("button");
+  copy.textContent = "Copy";
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      setStatus("Copied the selection's data.");
+    } catch {
+      // Clipboard access is not always granted inside an iframe; the
+      // text is selectable either way.
+      const r = document.createRange();
+      r.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges(); sel.addRange(r);
+      setStatus("Could not reach the clipboard - the text is selected, copy it.", "warn");
+    }
+  });
+  body.append(copy, pre);
 }
 
 /* ------------------------------------------------------------------ */
@@ -475,11 +535,15 @@ function renderImport() {
 
   const align = document.createElement("p");
   align.className = "note";
-  align.textContent = importPlan.target
-    ? `Walls will be aligned to "${importPlan.target.name}".`
-    : "Select the map image on the scene first - the walls are placed "
+  align.textContent = !importPlan.target
+    ? "Select the map image on the scene first - the walls are placed "
       + "relative to its top-left corner, so without it there is nothing "
-      + "to line them up with.";
+      + "to line them up with."
+    : importPlan.target.fresh
+      ? "No map on the scene, so everything will be placed from its "
+        + "top-left corner. Add the floor artwork afterwards and it lands "
+        + "in the same place."
+      : `Walls will be aligned to "${importPlan.target.name}".`;
   body.append(align);
 
   const go = document.createElement("button");
@@ -503,15 +567,18 @@ function renderArtwork(body) {
   const h = document.createElement("p");
   h.className = "note";
   h.textContent = "Each floor's picture is inside its own .dd2vtt - there is "
-    + "no separate image to export. Pull them out, drag them onto the scene, "
-    + "then bind them and the artwork follows the layer toggles.";
+    + "no separate image to export. This uploads them, then opens Owlbear's "
+    + "image picker once so they can be placed and bound automatically; "
+    + "after that the artwork follows the layer toggles.";
   wrap.append(h);
 
   const row = document.createElement("div");
   row.className = "row";
   if (extractable.length) {
     const b = document.createElement("button");
-    b.textContent = `Extract ${extractable.length} floor image(s)`;
+    b.textContent = `Add ${extractable.length} floor image(s)`;
+    b.title = "Pull each floor's picture out of its file, upload it, then "
+      + "place and bind it for you.";
     b.addEventListener("click", () => void extractArtwork());
     row.append(b);
   }
@@ -554,19 +621,29 @@ let pendingErrors = [];
 async function findAlignTarget(doc) {
   let candidates = [];
   try {
+    const dpi = await OBR.scene.grid.getDpi();
     if (selItems.length === 1) candidates = selItems;
     else {
       const maps = allItems.filter((it) => it.layer === "MAP");
       if (maps.length === 1) candidates = maps;
     }
-    if (!candidates.length) return null;
+    /* No map on the scene is no longer a dead end: the artwork is inside
+     * the files, so the import can place everything itself starting at
+     * the scene origin. Only the "fit to an existing map" case needs an
+     * item to measure. */
+    if (!candidates.length) {
+      return doc.image
+        ? { id: null, name: null, offset: { x: 0, y: 0 }, dpi, ratio: 1,
+            fresh: true }
+        : null;
+    }
     const target = candidates[0];
     const bounds = await OBR.scene.items.getItemBounds([target.id]);
-    const dpi = await OBR.scene.grid.getDpi();
     const expected = doc.sizeCells.x * dpi;
     const ratio = expected > 0 ? bounds.width / expected : 1;
     return { id: target.id, name: target.name || "the map",
-             offset: { x: bounds.min.x, y: bounds.min.y }, dpi, ratio };
+             offset: { x: bounds.min.x, y: bounds.min.y }, dpi, ratio,
+             fresh: false };
   } catch {
     return null;
   }
@@ -609,6 +686,7 @@ async function rebuildPlan() {
  * host refuses.
  */
 let importedFloors = [];
+let lastPlacement = null;    // where the last import put things
 
 const artworkNameFor = (f) => `${f.base} - ${f.label}`;
 
@@ -626,32 +704,43 @@ function floorImageFile(f) {
   return new File([blob], `${artworkNameFor(f)}.${ext}`, { type: mime });
 }
 
+/* Upload every floor's artwork, then place and bind it.
+ *
+ * There is no API that puts an uploaded image onto the scene: ImageUpload
+ * carries no position and uploadImages returns nothing. But
+ * downloadImages opens Owlbear's own picker and hands back each chosen
+ * image WITH a usable URL, and an IMAGE item built from that can be
+ * positioned like anything else. So the whole job reduces to one dialog:
+ * upload, pick, place, bind. The GM never drags a file or lines anything
+ * up by hand.
+ */
 async function extractArtwork() {
   const withArt = importedFloors.filter((f) => f.doc.image);
   if (!withArt.length) { setStatus("These files contain no artwork.", "warn"); return; }
-  setStatus(`Extracting ${withArt.length} floor image(s)...`);
+
   let files;
   try {
     files = withArt.map(floorImageFile);
   } catch (e) {
     setStatus(`Could not read the artwork: ${describeError(e)}`, "bad");
+    recordError(e);
     return;
   }
+
+  setStatus(`Uploading ${files.length} floor image(s)...`);
   try {
-    const uploads = withArt.map((f, i) =>
-      buildImageUpload(files[i])
-        .name(artworkNameFor(f))
-        // The file's own resolution, not a guess: a real export is 150
-        // pixels per grid cell, which happens to match Owlbear's default
-        // but is not guaranteed to.
-        .dpi(f.pixelsPerGrid || 150)
-        .build());
-    await OBR.assets.uploadImages(uploads, "MAP");
-    setStatus(`Added ${uploads.length} floor image(s) to your image library. `
-      + `Drag each onto the scene, then press "Bind floor artwork".`);
+    await step("adding the artwork to your image library", () =>
+      OBR.assets.uploadImages(withArt.map((f, i) =>
+        buildImageUpload(files[i])
+          .name(artworkNameFor(f))
+          // The file's own resolution rather than a guess: a real export
+          // is 150 pixels per grid cell, which happens to match Owlbear's
+          // default but is not guaranteed to.
+          .dpi(f.pixelsPerGrid || 150)
+          .build()), "MAP"));
   } catch (e) {
-    // Fall back to handing the files over directly rather than leaving
-    // the GM with nothing.
+    // Hand the files over directly rather than leaving the GM with
+    // nothing to show for it.
     for (const file of files) {
       const url = URL.createObjectURL(file);
       const a = document.createElement("a");
@@ -659,10 +748,73 @@ async function extractArtwork() {
       document.body.append(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     }
-    setStatus(`Could not add to the image library (${describeError(e)}), so the `
-      + `${files.length} floor image(s) were downloaded instead. Drag them `
-      + `into Owlbear, then press "Bind floor artwork".`);
+    setStatus(`Could not reach your image library - the ${files.length} floor `
+      + `image(s) were downloaded instead. Drag them in, then press `
+      + `"Bind floor artwork". (${describeError(e)})`, "warn");
+    recordError(e);
+    return;
   }
+
+  setStatus(`Uploaded. Now pick those ${files.length} image(s) in the window `
+    + `Owlbear is opening, and they will be placed and bound for you.`);
+  let picked = [];
+  try {
+    picked = await OBR.assets.downloadImages(true, withArt[0].base, "MAP") || [];
+  } catch (e) {
+    setStatus(`The images are in your library, but the picker could not be `
+      + `opened (${describeError(e)}). Drag them in and press "Bind floor `
+      + `artwork".`, "warn");
+    recordError(e);
+    return;
+  }
+  if (!picked.length) {
+    setStatus(`Nothing picked. The images are in your library - press "Add `
+      + `floor artwork" again, or drag them in and bind them yourself.`, "warn");
+    return;
+  }
+  await placePickedArtwork(picked);
+}
+
+async function placePickedArtwork(picked) {
+  const place = lastPlacement || { offset: { x: 0, y: 0 } };
+  const byName = new Map();
+  cfg.layers.forEach((l, i) => {
+    if (isConfigured(l) && l.artworkName) byName.set(l.artworkName, i);
+  });
+
+  const items = [];
+  const slots = [];
+  for (const d of picked) {
+    const slot = byName.has(d.name) ? byName.get(d.name) : null;
+    items.push(
+      buildImage(d.image, d.grid)
+        .name(d.name)
+        // Every floor sits at the same corner as the walls, which is what
+        // makes them line up without anyone dragging anything.
+        .position({ x: place.offset.x, y: place.offset.y })
+        .layer("MAP")
+        .locked(true)
+        .build());
+    slots.push(slot);
+  }
+  try {
+    await step(`placing ${items.length} floor image(s)`, () =>
+      OBR.scene.items.addItems(items));
+  } catch (e) {
+    setStatus(`Could not place the artwork - ${describeError(e)}`, "bad");
+    recordError(e.cause !== undefined ? e.cause : e);
+    return;
+  }
+
+  let bound = 0;
+  for (let i = 0; i < items.length; i++) {
+    if (slots[i] === null) continue;
+    await setItemLayer([items[i].id], slots[i]);
+    bound++;
+  }
+  setStatus(`Placed ${items.length} floor image(s)`
+    + (bound ? `, ${bound} bound to their layers.` : ". None matched a floor "
+      + "by name, so bind them yourself under Set a height."));
 }
 
 /* Match the images now on the scene back to their layers by the name the
@@ -864,6 +1016,7 @@ async function runImport() {
     // Keep the parsed floors: their artwork is the only copy there is,
     // and extracting it is the next step.
     importedFloors = floors;
+    lastPlacement = { offset: target.offset, dpi: target.dpi, mapId: target.id };
     importPlan = null;
     pendingFiles = [];
     renderAll();

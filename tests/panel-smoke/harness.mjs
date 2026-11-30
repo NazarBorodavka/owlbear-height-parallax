@@ -64,6 +64,11 @@ async function saveCfg(mutate) {
   await tick();
 }
 const importBody = () => document.getElementById("importBody");
+const placedBoundSlot = () => {
+  const it = [...mock.store.items.values()]
+    .find((i) => i.name === "Tavern - Ground floor");
+  return it && it.metadata["com.candlewickstudio.heightlayers/layerMember"];
+};
 const importButton = () => [...importBody().querySelectorAll("button")]
   .find((b) => /^Import /.test(b.textContent));
 const $ = (s) => document.querySelector(s);
@@ -570,11 +575,20 @@ for (const [reason, expect] of [
  * file: the picture is inside each .dd2vtt as base64. Pulling it out is
  * what saves a second export, so the whole path is driven here --
  * base64 to a File, to an asset upload with the file's own resolution. */
-const extractBtn = await waitFor("the extract button",
+const extractBtn = await waitFor("the artwork button",
   () => [...importBody().querySelectorAll("button")]
-    .find((b) => /^Extract /.test(b.textContent)));
-check("an extract button appears once there is artwork to pull out",
-      /Extract 1 floor image/.test(extractBtn.textContent), extractBtn.textContent);
+    .find((b) => /^Add \d+ floor image/.test(b.textContent)));
+check("an artwork button appears once there is artwork to pull out",
+      /Add 1 floor image/.test(extractBtn.textContent), extractBtn.textContent);
+
+/* What the GM will pick out of Owlbear's library once it opens. The name
+ * is what ties each image back to its floor. */
+mock.queuePickedImages([{
+  name: "Tavern - Ground floor",
+  image: { url: "https://example/ground.png", mime: "image/png",
+           width: 2560, height: 2560 },
+  grid: { offset: { x: 0, y: 0 }, dpi: 256 },
+}]);
 extractBtn.click();
 await waitFor("the artwork to be uploaded", () => spy.uploads.length > 0);
 check("the floor image is extracted and uploaded as a map asset",
@@ -586,6 +600,41 @@ check("it carries the resolution from the file, not a guess",
 check("and the base64 really decoded to image bytes",
       spy.uploads[0].bytes > 0 && spy.uploads[0].mime === "image/png",
       `${spy.uploads[0].bytes} bytes, ${spy.uploads[0].mime}`);
+
+/* The step that removes the manual work: Owlbear's own picker hands back
+ * a usable url, which uploadImages cannot, so the image can be placed and
+ * bound without the GM dragging or aligning anything. */
+await waitFor("the picker to be opened", () => spy.pickerCalls.length > 0);
+check("the picker is opened filtered to this map's images",
+      spy.pickerCalls[0].multiple === true
+      && spy.pickerCalls[0].defaultSearch === "Tavern"
+      && spy.pickerCalls[0].typeHint === "MAP",
+      JSON.stringify(spy.pickerCalls[0]));
+
+const placed = await waitFor("the artwork to be placed",
+  () => [...mock.store.items.values()].find((i) => i.name === "Tavern - Ground floor"));
+check("the picked image is placed as a map item", placed.type === "IMAGE"
+      && placed.layer === "MAP", `${placed.type}/${placed.layer}`);
+check("at the same corner the walls were put at",
+      placed.position.x === 1000 && placed.position.y === 500,
+      JSON.stringify(placed.position));
+await waitFor("the artwork to be bound to its floor",
+  () => placedBoundSlot() === 0);
+check("and bound to its floor automatically, with no dragging",
+      placedBoundSlot() === 0, String(placedBoundSlot()));
+
+/* --- the inspector, which is how an undocumented neighbour gets read -- */
+mock.setSelection([placed.id]);
+// Wait for the CONTENT, not the element: the pane is already there from
+// the previous selection and would satisfy a existence check instantly.
+const inspected = await waitFor("the inspector to show this selection", () => {
+  const pre = document.querySelector("#inspectBody pre");
+  return pre && pre.textContent.includes(placed.id) ? pre.textContent : null;
+});
+check("the inspector dumps every metadata key on the selection",
+      inspected.includes("com.candlewickstudio.heightlayers/layerMember")
+      && inspected.includes('"type": "IMAGE"'), inspected.slice(0, 120));
+mock.setSelection([]);
 
 
 document.title = failures === 0 ? "SMOKE_PASS" : `SMOKE_FAIL_${failures}`;
