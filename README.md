@@ -120,8 +120,48 @@ it has, Phases 4 and 5 stay blocked:
 * does height-layer parallax look convincing at real table scale?
 * is the shader fast enough at projector resolution?
 
-### Deploying it for real
+### Putting it on GitHub Pages
 
-It is a static site: no backend, no build step. Serve the `extension/`
-directory over https and point Owlbear at
-`https://<host>/manifest.json`.
+Owlbear needs https for anything that is not localhost, so the quickest
+real host is GitHub Pages. `.github/workflows/pages.yml` runs the tests
+and publishes on every push to `main`.
+
+1. Create an empty repository on GitHub — **public**, since Pages on a
+   private repository needs a paid plan. Do not add a README, licence or
+   `.gitignore`; this repository already has its own history.
+2. Point this repository at it and push:
+
+   ```sh
+   git remote add origin git@github.com:<you>/<repo>.git
+   git push -u origin main
+   ```
+
+3. In the repository: **Settings → Pages → Build and deployment →
+   Source: GitHub Actions**. This step cannot be automated from the
+   workflow — enabling Pages needs a personal access token rather than
+   the one Actions provides.
+4. Push again (or **Actions → Deploy extension to Pages → Run
+   workflow**). When it finishes, the run's summary prints the URL to
+   paste into Owlbear. It will be:
+
+   ```
+   https://<you>.github.io/<repo>/manifest.json
+   ```
+
+5. In Owlbear Rodeo: **plug icon → Add Custom Extension →** that URL.
+
+**Why the manifest is rewritten at build time.** Owlbear joins a
+manifest's `icon` and `popover` to the *origin* it fetched the manifest
+from, not to the folder the manifest sits in. On a project site
+(`https://<you>.github.io/<repo>/`) an entry of `icon.svg` or `/icon.svg`
+therefore resolves to `https://<you>.github.io/icon.svg` — a 404, and the
+extension appears broken with nothing to say why. `tools/build-manifest.mjs`
+rewrites those entries to full absolute URLs using the base URL that
+`actions/configure-pages` reports, so nothing is hardcoded and it works
+under any account or repository name. The committed manifest keeps the
+short root paths because that is what `tools/serve.py` needs, where the
+extension directory *is* the web root.
+
+To host it anywhere else, the same applies: serve `extension/` as static
+files and make sure the manifest's paths carry whatever prefix the
+extension sits under.
