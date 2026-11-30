@@ -571,15 +571,33 @@ of §6.7's native `Wall` items and §6.5's light data for free, for every
 floor at once. The tedious part of Phases 3 and 5 was always going to be
 authoring that geometry by hand.
 
-**The one new constraint it creates:** a single DA floor routinely has
-hundreds of wall segments. That is fine for native `Wall` items, which
-have no limit, and **not** fine for the parallax shader, which per §3.2
-and Phase 0 can take a few dozen primitives. The two consumers therefore
-need different data: walls import in full, and the shader will need a
-simplified silhouette per layer. That simplification is **not built** —
-the importer counts the segments and warns when a floor exceeds the
-budget, so the limit is visible rather than discovered as a truncated
-roof. It is the first thing Phase 4 has to solve.
+**Corrected against a real export (2026-11-30).** A trimmed copy of a
+real three-storey Dungeon Alchemist export now lives in
+`extension/fixtures/`, and it contradicted several assumptions above:
+
+- `format` is **0.2**, not 0.3.
+- There is **no `objects_line_of_sight` key at all** — that is a
+  Dungeondraft feature.
+- `map_origin` is `{0,0}` and `pixels_per_grid` is **150**, the same as
+  Owlbear's default grid DPI. The origin subtraction is still right, it
+  is just a no-op for DA.
+- Every `line_of_sight` entry is a **two-point segment**, and a whole
+  storey has **15–17** of them. The fear above — "hundreds of wall
+  segments", needing a simplified silhouette for the shader — **was
+  wrong**. A real floor fits inside the shader budget several times over,
+  and the simplification Phase 4 was supposed to solve first is not
+  needed for DA maps. The warning stays for maps from elsewhere.
+- **Portals never coincide with a wall segment.** DA leaves a gap in the
+  walls where a door goes. An import that ignores portals therefore
+  leaves every doorway permanently open — a correctness bug, now fixed:
+  each portal becomes a `Wall` whose `blocking` follows its `closed`.
+- The top storey has **no walls, doors or lights at all**. A roof is
+  artwork only and must not read as a failed export.
+- Each floor's artwork is **inside its own file** as base64 JPEG (~1.2MB).
+  Extracting it removes the separate image export entirely. It can be put
+  in the image library (`buildImageUpload` + `OBR.assets.uploadImages`)
+  but **not placed**: `ImageUpload` has no position and `uploadImages`
+  returns nothing, so the drag onto the scene stays manual.
 
 **Deliberately not imported: the map image.** The existing extension above
 already does that well, and duplicating a base64 upload path buys

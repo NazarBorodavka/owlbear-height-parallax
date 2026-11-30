@@ -25,7 +25,9 @@
  *     refresh, and a second extension waking up on an interval is exactly
  *     the kind of competition that work was trying to avoid.
  */
-import OBR, { buildWall } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
+import OBR, {
+  buildWall, buildImageUpload,
+} from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import {
   CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, TRACKER_RECT_KEY,
   HEIGHT_STEP, HEIGHT_MAX, itemLayerMember,
@@ -36,7 +38,9 @@ import {
 import {
   planVisibility, itemsHiddenByUs, applyHide, applyShow, relevantSignature,
 } from "./visibility.mjs";
-import { parseUvtt, toScene, planImport, UvttError } from "./uvtt.mjs";
+import {
+  parseUvtt, toScene, planImport, imageMime, UvttError,
+} from "./uvtt.mjs";
 
 const $ = (id) => document.getElementById(id);
 
@@ -376,6 +380,8 @@ function renderImport() {
   }, { min: HEIGHT_STEP, max: maxUsefulHeightCells(cfg), placeholder: "cells" }));
   body.append(r);
 
+  renderArtwork(body);
+
   if (!importPlan) {
     const hint = document.createElement("p");
     hint.className = "note";
@@ -431,6 +437,44 @@ function renderImport() {
   go.disabled = !importPlan.target || !importPlan.floors.length;
   go.addEventListener("click", () => void runImport());
   body.append(go);
+}
+
+/* The two steps that finish a multi-storey import. Shown once there is
+ * something to act on rather than always: artwork to extract from the
+ * files just imported, or named artwork from any earlier import still
+ * waiting to be matched to its layer. */
+function renderArtwork(body) {
+  const extractable = importedFloors.filter((f) => f.doc && f.doc.image);
+  const named = cfg.layers.filter((l) => isConfigured(l) && l.artworkName);
+  if (!extractable.length && !named.length) return;
+
+  const wrap = document.createElement("div");
+  wrap.style.margin = "10px 0 0";
+  const h = document.createElement("p");
+  h.className = "note";
+  h.textContent = "Each floor's picture is inside its own .dd2vtt - there is "
+    + "no separate image to export. Pull them out, drag them onto the scene, "
+    + "then bind them and the artwork follows the layer toggles.";
+  wrap.append(h);
+
+  const row = document.createElement("div");
+  row.className = "row";
+  if (extractable.length) {
+    const b = document.createElement("button");
+    b.textContent = `Extract ${extractable.length} floor image(s)`;
+    b.addEventListener("click", () => void extractArtwork());
+    row.append(b);
+  }
+  if (named.length) {
+    const b = document.createElement("button");
+    b.textContent = "Bind floor artwork";
+    b.title = `Match scene items named ${named.map((l) => l.artworkName)
+      .join(", ")} to their layers.`;
+    b.addEventListener("click", () => void bindArtwork());
+    row.append(b);
+  }
+  wrap.append(row);
+  body.append(wrap);
 }
 
 async function onFilesChosen(files) {
@@ -497,6 +541,107 @@ async function rebuildPlan() {
   renderImport();
 }
 
+/* ------------------------------------------------------------------ */
+/* Floor artwork                                                       */
+/* ------------------------------------------------------------------ */
+/* Dungeon Alchemist's Universal VTT export writes no separate image
+ * file: each floor's picture is inside its own .dd2vtt as base64, around
+ * 1.2MB of JPEG. Pulling it out here is what saves a second export from
+ * Dungeon Alchemist, and guarantees the artwork matches the walls that
+ * came from the same file.
+ *
+ * It cannot be PLACED automatically. Owlbear's ImageUpload carries no
+ * position and OBR.assets.uploadImages returns nothing, so it fills the
+ * image library rather than putting an item on the scene. The library is
+ * still much better than a file round-trip -- the image never leaves the
+ * browser, and the grid resolution is set from the file instead of
+ * guessed -- so that is the path, with a download as the fallback if the
+ * host refuses.
+ */
+let importedFloors = [];
+
+const artworkNameFor = (f) => `${f.base} - ${f.label}`;
+
+function base64ToBlob(b64, mime) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+function floorImageFile(f) {
+  const mime = imageMime(f.doc.image);
+  const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
+  const blob = base64ToBlob(f.doc.image, mime);
+  return new File([blob], `${artworkNameFor(f)}.${ext}`, { type: mime });
+}
+
+async function extractArtwork() {
+  const withArt = importedFloors.filter((f) => f.doc.image);
+  if (!withArt.length) { setStatus("These files contain no artwork.", "warn"); return; }
+  setStatus(`Extracting ${withArt.length} floor image(s)...`);
+  let files;
+  try {
+    files = withArt.map(floorImageFile);
+  } catch (e) {
+    setStatus(`Could not read the artwork: ${e.message}`, "bad");
+    return;
+  }
+  try {
+    const uploads = withArt.map((f, i) =>
+      buildImageUpload(files[i])
+        .name(artworkNameFor(f))
+        // The file's own resolution, not a guess: a real export is 150
+        // pixels per grid cell, which happens to match Owlbear's default
+        // but is not guaranteed to.
+        .dpi(f.pixelsPerGrid || 150)
+        .build());
+    await OBR.assets.uploadImages(uploads, "MAP");
+    setStatus(`Added ${uploads.length} floor image(s) to your image library. `
+      + `Drag each onto the scene, then press "Bind floor artwork".`);
+  } catch (e) {
+    // Fall back to handing the files over directly rather than leaving
+    // the GM with nothing.
+    for (const file of files) {
+      const url = URL.createObjectURL(file);
+      const a = document.createElement("a");
+      a.href = url; a.download = file.name;
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+    setStatus(`Could not add to the image library (${e.message}), so the `
+      + `${files.length} floor image(s) were downloaded instead. Drag them `
+      + `into Owlbear, then press "Bind floor artwork".`);
+  }
+}
+
+/* Match the images now on the scene back to their layers by the name the
+ * extraction gave them, so a three-storey building is one click rather
+ * than three select-and-bind rounds. */
+async function bindArtwork() {
+  const wanted = new Map();
+  cfg.layers.forEach((l, i) => {
+    if (isConfigured(l) && l.artworkName) wanted.set(l.artworkName, i);
+  });
+  if (!wanted.size) {
+    setStatus("No imported floors to match artwork against.", "warn");
+    return;
+  }
+  const matches = [];
+  for (const it of allItems) {
+    const slot = wanted.get(it.name);
+    if (slot !== undefined) matches.push([it.id, slot]);
+  }
+  if (!matches.length) {
+    setStatus(`None of the scene's items are named after an imported floor `
+      + `(looking for ${[...wanted.keys()].join(", ")}). Drag the images in `
+      + `first, and keep their names.`, "warn");
+    return;
+  }
+  for (const [id, slot] of matches) await setItemLayer([id], slot);
+  setStatus(`Bound ${matches.length} floor image(s) to their layers.`);
+}
+
 async function runImport() {
   if (!importPlan || !importPlan.target) return;
   const { target, floors } = importPlan;
@@ -530,6 +675,19 @@ async function runImport() {
       };
       add(s.walls, "wall");
       add(s.objectWalls, "object");
+      /* Doors. Dungeon Alchemist leaves a GAP in the walls where a door
+       * is and describes it separately, so without these every doorway
+       * imports permanently open. `closed` decides whether it blocks. */
+      for (const d of s.doors) {
+        toAdd.push(
+          buildWall()
+            .points(d.points)
+            .doubleSided(true)
+            .blocking(d.blocking)
+            .name(`${f.label} door${d.closed ? "" : " (open)"}`)
+            .metadata({ [WALL_KEY]: { layer: slot, source: f.name, kind: "door" } })
+            .build());
+      }
     });
     if (toAdd.length) await OBR.scene.items.addItems(toAdd);
 
@@ -542,6 +700,7 @@ async function runImport() {
         c.layers[slot] = {
           ...c.layers[slot],
           label: f.label,
+          artworkName: artworkNameFor(f),
           heightCells: f.heightCells,
           // The ground floor is not a layer that hides anything: it IS
           // the map. Only the storeys above it occlude what is below.
@@ -551,7 +710,12 @@ async function runImport() {
         };
       });
     });
-    setStatus(`Imported ${floors.length} floor(s) and ${toAdd.length} wall(s).`);
+    const doors = toAdd.filter((i) => i.metadata[WALL_KEY].kind === "door").length;
+    setStatus(`Imported ${floors.length} floor(s), ${toAdd.length - doors} wall(s) `
+      + `and ${doors} door(s).`);
+    // Keep the parsed floors: their artwork is the only copy there is,
+    // and extracting it is the next step.
+    importedFloors = floors;
     importPlan = null;
     pendingFiles = [];
     renderAll();

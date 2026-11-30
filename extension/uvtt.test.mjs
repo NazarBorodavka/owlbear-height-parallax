@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   UvttError, floorIndexFromName, parseUvtt, toScene, countSegments,
-  planImport, SHADER_SEGMENT_BUDGET,
+  planImport, imageMime, SHADER_SEGMENT_BUDGET,
 } from "./uvtt.mjs";
 
 const sample = (over = {}) => ({
@@ -65,7 +65,7 @@ test("a real-shaped export parses into walls, portals and lights", () => {
   assert.equal(d.portals.length, 1);
   assert.equal(d.lights.length, 1);
   assert.equal(d.lights[0].color, "ffeccd8b");
-  assert.equal(d.hasImage, true);
+  assert.equal(d.image, "iVBORw0KGgo=", "the artwork is kept, not reduced to a flag");
 });
 
 test("map_origin is subtracted, which is the whole alignment question", () => {
@@ -119,7 +119,7 @@ test("degenerate and missing geometry is dropped, not fatal", () => {
   assert.deepEqual(d.objectWalls, []);
   assert.deepEqual(d.portals, []);
   assert.deepEqual(d.lights, []);
-  assert.equal(d.hasImage, true);
+  assert.ok(d.image);
 });
 
 /* ------------------------------------------------------------------ */
@@ -202,7 +202,149 @@ test("a floor with more walls than the shader can take is flagged", () => {
 test("an export made with walls turned off says so", () => {
   const { warnings } = planImport([{
     name: "Empty_00.dd2vtt",
-    doc: parseUvtt(sample({ line_of_sight: [], objects_line_of_sight: [] })),
+    doc: parseUvtt(sample({ line_of_sight: [], objects_line_of_sight: [],
+                            portals: [] })),
   }]);
-  assert.ok(warnings.some((w) => /No walls were found/.test(w)));
+  assert.ok(warnings.some((w) => /No walls or doors were found/.test(w)),
+            warnings.join(" | "));
+});
+
+/* ------------------------------------------------------------------ */
+/* Doors, and the artwork inside the file                              */
+/* ------------------------------------------------------------------ */
+
+test("portals become door segments, blocking only when closed", () => {
+  /* Dungeon Alchemist does not wall a doorway: it leaves a GAP in
+   * line_of_sight and describes the gap as a portal. Verified against a
+   * real three-floor export, where not one of the 16 portals coincided
+   * with or sat on a wall segment. So ignoring portals leaves every door
+   * permanently open. */
+  const d = parseUvtt(sample({
+    portals: [
+      { bounds: [{ x: 7, y: 2.5 }, { x: 7, y: 3.5 }], closed: true },
+      { bounds: [{ x: 9, y: 2.5 }, { x: 9, y: 3.5 }], closed: false },
+    ],
+  }));
+  const s = toScene(d, { dpi: 150 });
+  assert.equal(s.doors.length, 2);
+  assert.equal(s.doors[0].blocking, true, "a closed door blocks sight");
+  assert.equal(s.doors[1].blocking, false, "an open one does not");
+  // And they are placed by the same map_origin rule as the walls.
+  assert.deepEqual(s.doors[0].points[0], { x: 750, y: 225 });
+});
+
+test("a floor with artwork but no geometry is normal, not a failure", () => {
+  // The top storey of a real export is exactly this: a roof, with no
+  // walls, doors or lights at all.
+  const roof = parseUvtt(sample({ line_of_sight: [], objects_line_of_sight: [],
+                                  portals: [], lights: [] }));
+  const ground = parseUvtt(sample());
+  const { floors, warnings } = planImport([
+    { name: "M_00.dd2vtt", doc: ground },
+    { name: "M_01.dd2vtt", doc: roof },
+  ]);
+  assert.equal(floors[1].wallSegments, 0);
+  assert.equal(floors[1].hasImage, true);
+  assert.ok(warnings.some((w) => /normal for a roof storey/.test(w)),
+            warnings.join(" | "));
+  assert.ok(!warnings.some((w) => /No walls or doors were found/.test(w)));
+});
+
+test("the image type is sniffed from its bytes, not assumed", () => {
+  // Real Dungeon Alchemist exports are JPEG; Dungeondraft writes PNG.
+  assert.equal(imageMime("/9j/4AAQSkZJRgAB"), "image/jpeg");
+  assert.equal(imageMime("iVBORw0KGgoAAAANS"), "image/png");
+  assert.equal(imageMime("UklGRiQAAABXRUJQ"), "image/webp");
+  assert.equal(imageMime(""), null);
+  assert.equal(imageMime(null), null);
+});
+
+test("the resolution of the embedded image is carried through", () => {
+  // It decides the dpi the artwork is uploaded at. Real exports are 150
+  // pixels per cell, which matches Owlbear's default but is not
+  // guaranteed to.
+  const { floors } = planImport([
+    { name: "M_00.dd2vtt", doc: parseUvtt(sample()) },
+  ]);
+  assert.equal(floors[0].pixelsPerGrid, 256);
+});
+
+/* ------------------------------------------------------------------ */
+/* A real Dungeon Alchemist export                                     */
+/* ------------------------------------------------------------------ */
+/* extension/fixtures holds a trimmed copy of a real three-storey export
+ * (see its README). Everything above this point tests the format as
+ * documented; this tests the format as Dungeon Alchemist actually
+ * writes it, which differed in several ways that mattered.
+ */
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
+const real = () => readdirSync(FIX).filter((f) => f.endsWith(".dd2vtt")).sort()
+  .map((name) => ({ name, doc: parseUvtt(readFileSync(join(FIX, name), "utf8"), name) }));
+
+test("a real three-storey export becomes three stacked layers", () => {
+  const { floors, warnings } = planImport(real(),
+    { storeyHeightCells: 3, maxHeightCells: 5 });
+  assert.deepEqual(floors.map((f) => f.label),
+                   ["Ground floor", "Floor 1", "Floor 2"]);
+  assert.deepEqual(floors.map((f) => f.heightCells), [0, 3, 6]);
+  assert.ok(floors.every((f) => f.hasImage), "every floor carries its artwork");
+  // The third storey is a roof: artwork only, and that must not read as
+  // a failed export.
+  assert.equal(floors[2].wallSegments, 0);
+  assert.equal(floors[2].portalCount, 0);
+  assert.ok(warnings.some((w) => /normal for a roof storey/.test(w)));
+  assert.ok(!warnings.some((w) => /No walls or doors were found/.test(w)));
+});
+
+test("the real file's quirks are all handled", () => {
+  const [ground] = real();
+  const d = ground.doc;
+  assert.equal(d.format, 0.2, "0.2, not the 0.3 the published samples show");
+  assert.deepEqual(d.origin, { x: 0, y: 0 });
+  assert.equal(d.pixelsPerGrid, 150, "matches Owlbear's default grid DPI");
+  assert.deepEqual(d.objectWalls, [], "no objects_line_of_sight key at all");
+  assert.ok(d.walls.every((w) => w.length === 2),
+            "every wall is a two-point segment, not a polyline");
+  assert.ok(d.lights.length > 0 && /^[0-9a-fA-F]{8}$/.test(d.lights[0].color),
+            "light colours are AARRGGBB, mixed case");
+});
+
+test("a real floor fits inside the parallax shader's budget", () => {
+  // This had been assumed to be the binding constraint -- "a single floor
+  // routinely has hundreds of wall segments". It does not: a whole storey
+  // of a real map is 15-17 segments.
+  const { floors } = planImport(real());
+  for (const f of floors) {
+    assert.ok(f.wallSegments <= SHADER_SEGMENT_BUDGET,
+              `${f.label} has ${f.wallSegments} segments`);
+    assert.equal(f.overBudget, false);
+  }
+});
+
+test("every doorway in a real export is a gap that needs a door", () => {
+  /* The correctness bug this caught: Dungeon Alchemist does not wall a
+   * doorway, it leaves a hole in line_of_sight and describes the hole as
+   * a portal. Not one of this export's portals touches a wall segment,
+   * so ignoring portals leaves every door permanently open. */
+  const [ground] = real();
+  const s = toScene(ground.doc, { dpi: 150 });
+  assert.ok(s.doors.length > 0);
+  assert.equal(s.doors.length, ground.doc.portals.length);
+
+  const onSegment = (pt, [a, b]) => {
+    const cross = (b.x - a.x) * (pt.y - a.y) - (b.y - a.y) * (pt.x - a.x);
+    if (Math.abs(cross) > 1e-3) return false;
+    const dot = (pt.x - a.x) * (b.x - a.x) + (pt.y - a.y) * (b.y - a.y);
+    return dot >= -1e-3 && dot <= (b.x - a.x) ** 2 + (b.y - a.y) ** 2 + 1e-3;
+  };
+  for (const p of ground.doc.portals) {
+    assert.ok(!ground.doc.walls.some((w) => onSegment(p.position, w)),
+              "a portal sat on a wall; the gap assumption would be wrong");
+  }
+  // Mixed open and closed in a real map, and only the closed ones block.
+  assert.ok(s.doors.some((d) => d.blocking) && s.doors.some((d) => !d.blocking));
 });

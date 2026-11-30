@@ -15,6 +15,7 @@ export const spy = {
   metadataWrites: [],        // every key passed to scene.setMetadata
   itemFieldWrites: new Set(), // every item field an update actually changed
   contextMenus: [],
+  uploads: [],
 };
 
 const store = { metadata: {}, items: new Map(), selection: [], ready: true,
@@ -69,6 +70,19 @@ function builder(base) {
   return b;
 }
 export const buildWall = () => builder({ type: "WALL", layer: "FOG" });
+/* ImageUpload is an asset-library entry, not a scene item: it has no
+ * position, which is exactly why floor artwork cannot be placed
+ * automatically and has to be dragged in. */
+export const buildImageUpload = (file) => {
+  const up = { file, name: "", dpi: 0 };
+  const b = {};
+  for (const k of ["name", "dpi", "grid", "description", "rotation", "scale",
+                   "locked", "visible", "offset"]) {
+    b[k] = (v) => { up[k] = v; return b; };
+  }
+  b.build = () => up;
+  return b;
+};
 export const buildLight = () => builder({ type: "LIGHT", layer: "LIGHT" });
 
 const playerPayload = () => ({ id: "me", selection: store.selection.slice(),
@@ -103,6 +117,15 @@ const OBR = {
       return { x: (p.x - store.viewport.x) / store.viewport.scale,
                y: (p.y - store.viewport.y) / store.viewport.scale };
     },
+  },
+  assets: {
+    async uploadImages(images, typeHint) {
+      spy.uploads.push(...images.map((i) => ({
+        name: i.name, dpi: i.dpi, typeHint,
+        bytes: i.file && i.file.size, mime: i.file && i.file.type,
+      })));
+    },
+    async uploadScenes() {},
   },
   contextMenu: {
     async create(m) { spy.contextMenus.push(m); },

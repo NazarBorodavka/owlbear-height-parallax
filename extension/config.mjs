@@ -111,6 +111,11 @@ export function defaultLayer(i) {
     label: `Layer ${i + 1}`,
     tint: DEFAULT_TINTS[i % DEFAULT_TINTS.length],
     opacity: 0,
+    /* The name an import gave this floor's artwork, so the image can be
+     * found and bound again later without the GM having to remember
+     * which picture was which floor. Null for a layer that did not come
+     * from an import. */
+    artworkName: null,
   };
 }
 
@@ -188,7 +193,7 @@ function normaliseLayer(raw, i) {
   const d = defaultLayer(i);
   if (!raw || typeof raw !== "object") return d;
   const { enabled, heightCells, hidesBelow, blocksVisionBelow,
-          wallItemIds, label, tint, opacity, ...rest } = raw;
+          wallItemIds, label, tint, opacity, artworkName, ...rest } = raw;
   const op = num(opacity);
   return {
     ...rest,                                   // forward compatibility
@@ -201,6 +206,7 @@ function normaliseLayer(raw, i) {
     label: typeof label === "string" && label.trim() ? label : d.label,
     tint: typeof tint === "string" && HEX.test(tint) ? tint : d.tint,
     opacity: op === null ? d.opacity : Math.min(1, Math.max(0, op)),
+    artworkName: typeof artworkName === "string" && artworkName ? artworkName : null,
   };
 }
 

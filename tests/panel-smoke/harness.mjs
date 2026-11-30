@@ -433,17 +433,25 @@ check("it aligns to the map the GM already placed",
 const importBtn = importButton();
 check("the import button is offered", !!importBtn && !importBtn.disabled);
 importBtn.click();
+// 3 floors x (2 walls + 1 furniture occluder + 1 door).
 await waitFor("the walls to be created",
-  () => [...mock.store.items.values()].filter((i) => i.type === "WALL").length >= 9);
+  () => [...mock.store.items.values()].filter((i) => i.type === "WALL").length >= 12);
 
 const walls = [...mock.store.items.values()].filter((i) => i.type === "WALL");
-check("walls are created for every floor", walls.length === 9,
-      `created ${walls.length} (expected 3 floors x 3 polylines)`);
-check("both wall kinds are kept distinguishable",
-      walls.some((w) => w.metadata[WALL_KEY].kind === "wall")
-      && walls.some((w) => w.metadata[WALL_KEY].kind === "object"));
+check("walls, occluders and doors are created for every floor",
+      walls.length === 12, `created ${walls.length} (expected 3 x 4)`);
+check("the three kinds are kept distinguishable",
+      ["wall", "object", "door"].every((k) =>
+        walls.some((w) => w.metadata[WALL_KEY].kind === k)),
+      walls.map((w) => w.metadata[WALL_KEY].kind).join(","));
 check("walls block sight, which is the point of importing them",
-      walls.every((w) => w.blocking === true));
+      walls.filter((w) => w.metadata[WALL_KEY].kind === "wall")
+        .every((w) => w.blocking === true));
+/* Dungeon Alchemist leaves a gap in the walls where a door is, so
+ * without importing portals every doorway would be permanently open. */
+check("doors are imported, and a closed one blocks",
+      walls.filter((w) => w.metadata[WALL_KEY].kind === "door")
+        .every((w) => w.blocking === true));
 
 /* The alignment arithmetic, end to end: source cell (7,2), map_origin
  * (2,1), dpi 150, map corner at (1000,500) -> 1000 + 5*150 = 1750,
@@ -463,9 +471,12 @@ check("the layers are named after their floors",
 check("the ground floor does not hide anything, the storeys above do",
       after.layers[0].hidesBelow === false && after.layers[1].hidesBelow === true);
 check("each layer remembers the walls that were made for it",
-      after.layers[0].wallItemIds.length === 3
-      && after.layers[1].wallItemIds.length === 3,
+      after.layers[0].wallItemIds.length === 4
+      && after.layers[1].wallItemIds.length === 4,
       after.layers.map((l) => l.wallItemIds.length).join(","));
+check("and the name its artwork will be given",
+      after.layers[1].artworkName === "Tavern - Floor 1",
+      after.layers.map((l) => l.artworkName).join(" | "));
 
 /* Re-importing must replace, not accumulate -- and must not touch walls
  * the GM drew by hand. */
@@ -482,13 +493,36 @@ const btn2 = await waitFor("the re-import button",
 btn2.click();
 await waitFor("the re-import to replace the old walls",
   () => [...mock.store.items.values()]
-    .filter((i) => i.type === "WALL" && i.metadata[WALL_KEY]).length === 3);
+    .filter((i) => i.type === "WALL" && i.metadata[WALL_KEY]).length === 4);
 const walls2 = [...mock.store.items.values()].filter((i) => i.type === "WALL");
 check("a re-import replaces the previous import rather than stacking it",
-      walls2.filter((w) => w.metadata[WALL_KEY]).length === 3,
+      walls2.filter((w) => w.metadata[WALL_KEY]).length === 4,
       `${walls2.filter((w) => w.metadata[WALL_KEY]).length} imported walls remain`);
 check("and leaves walls the GM drew by hand alone",
       !!mock.store.items.get("hand-drawn"));
+
+/* --- extracting floor artwork out of the .dd2vtt ------------------- */
+/* Dungeon Alchemist's Universal VTT export writes no separate image
+ * file: the picture is inside each .dd2vtt as base64. Pulling it out is
+ * what saves a second export, so the whole path is driven here --
+ * base64 to a File, to an asset upload with the file's own resolution. */
+const extractBtn = await waitFor("the extract button",
+  () => [...importBody().querySelectorAll("button")]
+    .find((b) => /^Extract /.test(b.textContent)));
+check("an extract button appears once there is artwork to pull out",
+      /Extract 1 floor image/.test(extractBtn.textContent), extractBtn.textContent);
+extractBtn.click();
+await waitFor("the artwork to be uploaded", () => spy.uploads.length > 0);
+check("the floor image is extracted and uploaded as a map asset",
+      spy.uploads[0].typeHint === "MAP", JSON.stringify(spy.uploads[0]));
+check("it is named after its floor, so it can be matched back later",
+      spy.uploads[0].name === "Tavern - Ground floor", spy.uploads[0].name);
+check("it carries the resolution from the file, not a guess",
+      spy.uploads[0].dpi === 256, String(spy.uploads[0].dpi));
+check("and the base64 really decoded to image bytes",
+      spy.uploads[0].bytes > 0 && spy.uploads[0].mime === "image/png",
+      `${spy.uploads[0].bytes} bytes, ${spy.uploads[0].mime}`);
+
 
 document.title = failures === 0 ? "SMOKE_PASS" : `SMOKE_FAIL_${failures}`;
 flush();

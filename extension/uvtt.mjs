@@ -64,6 +64,11 @@ function polylines(raw, what) {
   return out;
 }
 
+const midpoint = (pts) => ({
+  x: (pts[0].x + pts[pts.length - 1].x) / 2,
+  y: (pts[0].y + pts[pts.length - 1].y) / 2,
+});
+
 export function parseUvtt(text, filename = "") {
   let raw;
   try {
@@ -98,6 +103,11 @@ export function parseUvtt(text, filename = "") {
     portals: (Array.isArray(raw.portals) ? raw.portals : [])
       .filter((p) => p && Array.isArray(p.bounds) && p.bounds.filter(isPt).length >= 2)
       .map((p) => ({
+        // The door's centre. Not needed to build the wall segment, which
+        // comes from `bounds`, but it is what identifies a doorway when
+        // checking it against the walls around it.
+        position: isPt(p.position) ? { x: p.position.x, y: p.position.y }
+                                   : midpoint(p.bounds.filter(isPt)),
         bounds: p.bounds.filter(isPt).map((q) => ({ x: q.x, y: q.y })),
         closed: p.closed !== false,
         freestanding: !!p.freestanding,
@@ -113,8 +123,25 @@ export function parseUvtt(text, filename = "") {
         color: typeof l.color === "string" ? l.color : null,
         shadows: l.shadows !== false,
       })),
-    hasImage: typeof raw.image === "string" && raw.image.length > 0,
+    /* The floor's own artwork, base64, inline. Kept rather than reduced
+     * to a boolean because it is the only copy that exists: Dungeon
+     * Alchemist's Universal VTT export writes no separate image file, so
+     * extracting this is what saves the GM a second export. Real exports
+     * are JPEG at ~1.2MB a floor. */
+    image: typeof raw.image === "string" && raw.image.length > 0 ? raw.image : null,
   };
+}
+
+/* Sniff the image type from its first bytes rather than trusting an
+ * extension that does not exist here. Real Dungeon Alchemist exports are
+ * JPEG; Dungeondraft writes PNG, and the format also permits WebP. */
+export function imageMime(base64) {
+  if (typeof base64 !== "string" || !base64) return null;
+  const head = base64.slice(0, 16);
+  if (head.startsWith("/9j/")) return "image/jpeg";
+  if (head.startsWith("iVBORw0KGgo")) return "image/png";
+  if (head.startsWith("UklGR")) return "image/webp";
+  return "application/octet-stream";
 }
 
 /* Grid cells in the source map -> Owlbear scene units.
@@ -135,7 +162,27 @@ export function toScene(doc, { dpi, offset = { x: 0, y: 0 } }) {
   return {
     walls: doc.walls.map((line) => line.map(p)),
     objectWalls: doc.objectWalls.map((line) => line.map(p)),
-    portals: doc.portals.map((pt) => ({ ...pt, bounds: pt.bounds.map(p) })),
+    portals: doc.portals.map((pt) => ({
+      ...pt, position: p(pt.position), bounds: pt.bounds.map(p),
+    })),
+    /* Doors, ready to become wall segments.
+     *
+     * Dungeon Alchemist does NOT put a wall across a doorway: it leaves a
+     * gap in line_of_sight and describes the gap as a portal. Verified
+     * against a real three-floor export -- none of its 16 portals
+     * coincided with, or even sat on, a wall segment. So a import that
+     * ignores portals leaves every door permanently open, which is
+     * exactly as wrong as it sounds for a vision system.
+     *
+     * `closed` decides whether the segment blocks. The format has no
+     * window type and neither does Owlbear's Wall, so a window imports as
+     * whatever its closed state says, which is the best available answer.
+     */
+    doors: doc.portals.map((pt) => ({
+      points: pt.bounds.map(p),
+      blocking: pt.closed,
+      closed: pt.closed,
+    })),
     lights: doc.lights.map((l) => ({ ...l, position: p(l.position),
                                     rangeScene: l.range * dpi })),
     sizeScene: { x: doc.sizeCells.x * dpi, y: doc.sizeCells.y * dpi },
@@ -223,6 +270,8 @@ export function planImport(files, {
       doc: f.doc,
       wallSegments: segs,
       objectSegments: objSegs,
+      pixelsPerGrid: f.doc.pixelsPerGrid,
+      hasImage: !!f.doc.image,
       lightCount: f.doc.lights.length,
       portalCount: f.doc.portals.length,
       overBudget: segs > SHADER_SEGMENT_BUDGET,
@@ -247,9 +296,25 @@ export function planImport(files, {
       + `(${SHADER_SEGMENT_BUDGET}). Vision-blocking walls import in full; the `
       + `3D effect will need a simplified outline, which is not built yet.`);
   }
-  if (floors.every((f) => f.wallSegments === 0)) {
-    warnings.push("No walls were found in any of these files. Check that "
-      + "Dungeon Alchemist's export had walls and lights enabled.");
+  if (floors.every((f) => f.wallSegments === 0 && f.portalCount === 0)) {
+    warnings.push("No walls or doors were found in any of these files. Check "
+      + "that Dungeon Alchemist's export had walls and lights enabled.");
+  }
+  // A roof storey legitimately has no geometry at all -- it is artwork.
+  // Worth saying so, because a floor showing "0 walls" otherwise looks
+  // like a failed export.
+  const empty = floors.filter((f) => f.wallSegments === 0 && f.portalCount === 0
+                                     && f.hasImage);
+  if (empty.length && empty.length < floors.length) {
+    warnings.push(`${empty.map((f) => f.label).join(", ")} ${empty.length === 1
+      ? "has" : "have"} no walls or doors, only artwork. That is normal for a `
+      + `roof storey.`);
+  }
+  const missingImage = floors.filter((f) => !f.hasImage);
+  if (missingImage.length) {
+    warnings.push(`${missingImage.map((f) => f.label).join(", ")} ${
+      missingImage.length === 1 ? "has" : "have"} no image inside the file, so `
+      + `that floor's artwork cannot be extracted.`);
   }
 
   return { floors: floors.slice(0, slots), skipped: floors.slice(slots), warnings };

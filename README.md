@@ -137,10 +137,8 @@ the filename**, not read from the file — no VTT format carries elevation
    import will treat it as the ground floor on its own. (Older Dungeon
    Alchemist builds write `Tavern-_00`; both are understood.)
 
-2. Export **every floor as an image as well**. You need a picture per
-   floor to put on the Owlbear scene — the walls are positioned relative
-   to the ground floor's, and each floor's own image is what you will see
-   when that floor is shown.
+   That is the only export you need — each floor's picture is **inside**
+   its own `.dd2vtt`, and the extension pulls it out for you.
 
 **In Owlbear**
 
@@ -169,23 +167,25 @@ projector height — the panel recalculates the ceiling either way.
 
 **What you get:** layers named *Ground floor*, *Floor 1*, … at the
 derived heights, each enabled, each with native Owlbear `Wall` items for
-both its walls and its furniture sight-blockers. Re-importing replaces
+its walls, its furniture sight-blockers, and its **doors** — Dungeon
+Alchemist leaves a gap in the walls where a door goes and describes it
+separately, so without importing those every doorway would be
+permanently open. A closed door blocks sight; an open one does not. Re-importing replaces
 what a previous import created and leaves walls you drew by hand alone.
 
 ### Making the artwork swap with the floor
 
-The import sets up the layers and the walls. Pointing each floor's
-picture at its layer is one more pass, and then the artwork follows the
-layer toggles on its own:
-
-8. Place each floor's image on the scene, on top of the ground floor's
-   and aligned to it.
-9. Select one, and in **Set a height** use the second row of buttons —
-   *"Belongs to a floor"* — to bind it to that floor's layer. Repeat per
-   floor, ground floor included.
+8. Press **Extract N floor image(s)**. Each floor's picture comes out of
+   its `.dd2vtt` and into your Owlbear image library, named after its
+   floor and at the resolution the file declares.
+9. Drag each one onto the scene, aligned with the ground floor.
+10. Press **Bind floor artwork**. It matches the images back to their
+    layers by name, in one go.
 
 After that, toggling a layer in the strip swaps the picture. Exactly one
-floor's artwork is ever visible, and nothing else has to be touched.
+floor's artwork is ever visible, and nothing else has to be touched. (You
+can also bind by hand: select an image and use the *"Belongs to a floor"*
+buttons in **Set a height**.)
 
 Two different rules produce that between them, which is why binding is a
 separate action from setting a height:
@@ -200,11 +200,10 @@ A mini standing on a roof is deliberately *not* a member of it: it keeps
 the roof's height and stays visible when the roof is hidden, because it
 is still standing there. Artwork is part of its floor; a token is not.
 
-**Why not automatic?** Each `.dd2vtt` does contain its floor's image, and
-uploading it looks possible, but Owlbear's `ImageUpload` carries no
-position and `OBR.assets.uploadImages` returns nothing — it adds to your
-image library rather than placing a positioned item on the scene. So
-there is no way to put the image where it belongs without you placing it.
+**Why step 9 is still by hand.** Owlbear's `ImageUpload` carries no
+position and `OBR.assets.uploadImages` returns nothing, so an extension
+can fill your image library but cannot place a positioned item on the
+scene. Everything either side of that drag is automated.
 
 **Still not done:** lights are parsed and counted in the preview but not
 created as `Light` items; that is Phase 5, where they need height-aware
