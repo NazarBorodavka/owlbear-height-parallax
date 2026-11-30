@@ -88,3 +88,11 @@ button:disabled { opacity: .4; cursor: default; }
 
 .quick button.on { color: var(--ink); border-color: var(--on);
   box-shadow: inset 0 0 0 1px rgba(110,231,168,.25); }
+
+#errorDetail { margin: 6px 0 0; }
+#errorDetail summary { color: #ff8585; font-size: 10px; padding: 2px 0;
+  text-transform: none; letter-spacing: 0; }
+#errorDetail pre { margin: 4px 0 0; padding: 6px; background: #15171c;
+  border: 1px solid var(--line); border-radius: 4px; white-space: pre-wrap;
+  word-break: break-word; font: 10px/1.4 ui-monospace, monospace;
+  color: var(--dim); max-height: 140px; overflow: auto; user-select: text; }

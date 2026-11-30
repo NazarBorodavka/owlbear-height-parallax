@@ -74,7 +74,9 @@ async function step(label, fn) {
     return await fn();
   } catch (e) {
     console.error(`Height Layers: ${label} failed`, e);
-    throw new Error(`${label}: ${describeError(e)}`);
+    // The original is carried along so the panel can show exactly what
+    // the host gave us, not just our rendering of it.
+    throw new Error(`${label}: ${describeError(e)}`, { cause: e });
   }
 }
 
@@ -681,8 +683,18 @@ async function runImport() {
   const { target, floors } = importPlan;
   setStatus(`Importing ${floors.length} floor(s)...`);
   try {
+    /* Guarded before anything is built, because every wall coordinate is
+     * multiplied by this. Spelled out rather than interpolated: printing
+     * the bad value alone produces a message like "...came back as
+     * undefined", which is how this failure looked the first time. */
     if (!(target.dpi > 0)) {
-      throw new Error(`the scene's grid size came back as ${target.dpi}`);
+      throw new Error("the scene's grid size could not be read "
+        + `(got ${JSON.stringify(target.dpi)}), so the walls have no scale`);
+    }
+    if (!target.offset || !Number.isFinite(target.offset.x)
+        || !Number.isFinite(target.offset.y)) {
+      throw new Error(`the map item's position could not be measured `
+        + `(got ${JSON.stringify(target.offset)})`);
     }
 
     // Replace, don't accumulate: a second import of the same map must not
@@ -782,6 +794,7 @@ async function runImport() {
   } catch (e) {
     console.error("Height Layers: import failed", e);
     setStatus(`Import failed - ${describeError(e)}`, "bad");
+    recordError(e.cause !== undefined ? e.cause : e);
   }
 }
 
@@ -1212,10 +1225,44 @@ function renderProjector() {
   if (btnRow.children.length) body.append(btnRow);
 }
 
+/* The raw value behind the last failure, shown in the panel rather than
+ * only in the console. A GM reporting "it says undefined" has nowhere to
+ * look otherwise, and the console is not where they are. */
+let lastErrorDetail = null;
+
 function setStatus(text, cls = "") {
   const el = $("status");
   el.textContent = text;
   el.className = `status ${cls}`;
+  if (cls !== "bad") { lastErrorDetail = null; }
+  renderErrorDetail();
+}
+
+function recordError(e) {
+  try {
+    lastErrorDetail = [
+      `type: ${Object.prototype.toString.call(e)}`,
+      `keys: ${e && typeof e === "object" ? Object.keys(e).join(", ") || "(none)" : "(not an object)"}`,
+      `string: ${String(e)}`,
+      `json: ${(() => { try { return JSON.stringify(e); } catch { return "(not serialisable)"; } })()}`,
+      e && e.stack ? `stack: ${String(e.stack).split("\n").slice(0, 3).join(" | ")}` : null,
+    ].filter(Boolean).join("\n");
+  } catch {
+    lastErrorDetail = String(e);
+  }
+  renderErrorDetail();
+}
+
+function renderErrorDetail() {
+  let el = $("errorDetail");
+  if (!lastErrorDetail) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("details");
+    el.id = "errorDetail";
+    el.innerHTML = `<summary>What the host actually said</summary><pre></pre>`;
+    $("status").after(el);
+  }
+  el.querySelector("pre").textContent = lastErrorDetail;
 }
 
 /* ------------------------------------------------------------------ */

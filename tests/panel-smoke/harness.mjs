@@ -528,6 +528,10 @@ for (const [reason, expect] of [
   check(`a rejection of ${JSON.stringify(reason && reason.message || reason)} is explained`,
         expect.test(msg) && !/undefined/.test(msg), msg);
   check("and it names the step that failed", /adding \d+ wall/.test(msg), msg);
+  const detail = document.getElementById("errorDetail");
+  check("and the raw value is shown in the panel, not only the console",
+        !!detail && detail.textContent.includes("type:"),
+        detail ? detail.textContent.slice(0, 80) : "(no detail block)");
 }
 
 // Leave the scene in a good state for the checks that follow.
