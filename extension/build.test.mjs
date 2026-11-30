@@ -54,7 +54,7 @@ test("every local reference carries the build id", () => {
   assert.doesNotMatch(read(out, "index.html"), /<script(?![^>]*\bsrc=)/,
                       "index.html must contain no inline script");
 
-  for (const dep of ["config.mjs", "visibility.mjs", "uvtt.mjs"]) {
+  for (const dep of ["config.mjs", "visibility.mjs", "uvtt.mjs", "smoke.mjs"]) {
     assert.match(read(out, "main.js"),
       new RegExp(`from "\\./${dep.replace(".", "\\.")}\\?v=${id}"`), dep);
   }
@@ -72,7 +72,7 @@ test("stamping changes nothing except the references", () => {
   const id = idOf(out);
   for (const f of ["main.js", "index.html", "height-menu.js",
                    "height-menu.html", "config.mjs", "visibility.mjs",
-                   "uvtt.mjs"]) {
+                   "uvtt.mjs", "smoke.mjs"]) {
     const stripped = read(out, f).split(`?v=${id}`).join("")
       .replace(`const BUILD_ID = "${id}";`, 'const BUILD_ID = "dev";');
     assert.equal(stripped, readFileSync(join(ROOT, "extension", f), "utf8"),
@@ -101,7 +101,7 @@ test("tests and fixtures are never deployed", () => {
   // ...and everything the extension actually needs is.
   for (const n of ["manifest.json", "index.html", "main.js", "style.css",
                    "icon.svg", "config.mjs", "visibility.mjs", "uvtt.mjs",
-                   "height-menu.html", "height-menu.js"]) {
+                   "smoke.mjs", "height-menu.html", "height-menu.js"]) {
     assert.ok(names.includes(n), `${n} is missing from the build`);
   }
   rmSync(out, { recursive: true, force: true });

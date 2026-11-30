@@ -566,10 +566,36 @@ the user rather than quietly scoping it down:
   made. If Smoke changes its format, imported walls stop being seen by
   it; they do not corrupt anything.
 
-  Still unaddressed: **Smoke's five elevation layers are its own**, and
-  nothing here sets them. Its toolbar numbers them 1-5, the same count as
-  this extension's slots, so §6.7.1's parallel numbering remains the
-  answer — and the panel now says so at the point of import.
+  **Its elevation system, also read rather than guessed.** It is NOT on
+  the vision lines — those carry only the four flags above, on all 48 of
+  them. It is a single key in SCENE metadata:
+
+  ```jsonc
+  "com.battle-system.smoke/elevationMapping": [
+    { "Points": [ {"x":…,"y":…}, … , {"x":…,"y":…} ], "Depth": 1 },
+    …
+  ]
+  ```
+
+  Capitalised field names, a closed polygon (first point repeated last),
+  `Depth` 1–5 matching its five toolbar buttons, and regions at different
+  depths may overlap — a real scene had two doing exactly that.
+
+  The consequence worth stating: **a floor's walls cannot be tagged with
+  a floor.** Elevation is purely spatial, so the only mapping available
+  is one region per layer. `extension/smoke.mjs` writes one covering the
+  map per configured layer, at `Depth = slot + 1`, which finally makes
+  §6.7.1's "parallel numbering" mechanical instead of a note.
+
+  **This is the one place this extension writes a key it does not own,
+  against §6.7.2's advice.** It is built so that advice costs nothing if
+  it turns out to matter: regions already in the scene are kept, the
+  previous value is copied into this extension's own namespace first,
+  running it twice adds nothing, and Undo restores the original exactly.
+  Whether Smoke reads five identical full-map regions as "the map exists
+  at five depths" or as "the last one wins" is not observable from
+  outside — which is why it is an explicit button with an undo, not part
+  of the import.
 
   2. **Best-effort metadata read, as a boxed spike (Phase 3b, optional,
      time-boxed, not a blocker):** `item.metadata` is visible to every

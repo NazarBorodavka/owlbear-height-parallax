@@ -42,6 +42,10 @@ import {
 import {
   parseUvtt, toScene, planImport, imageMime, UvttError,
 } from "./uvtt.mjs";
+import {
+  SMOKE_ELEVATION_KEY, SMOKE_BACKUP_KEY, regionsForLayers, readRegions,
+  mergeRegions, depthForSlot,
+} from "./smoke.mjs";
 
 /* Replaced with a content hash by tools/build-manifest.mjs, and shown in
  * the panel so that "which build is this" never has to be guessed at
@@ -569,9 +573,41 @@ function renderImport() {
     n.className = "note";
     n.textContent = "Smoke & Spectre's vision lines are invisible and locked, "
       + "so after importing you will see the doors and walls only with its "
-      + "own tools selected. Its elevation layers are separate from this "
-      + "extension's - set the matching number there too.";
+      + "own tools selected.";
     body.append(n);
+
+    /* Smoke keeps elevation as polygon regions in its own scene
+     * metadata, with a Depth of 1-5; its vision lines carry no elevation
+     * at all. So the layers can be mapped onto its depths, but only as
+     * regions, and writing them means writing a key this extension does
+     * not own -- hence the undo, and hence it being a button rather than
+     * part of the import. */
+    const configured = cfg.layers.filter(isConfigured);
+    if (configured.length) {
+      const e = document.createElement("p");
+      e.className = "note";
+      e.textContent = `Smoke numbers its elevation layers 1-5. This can add `
+        + `one region per layer at the matching depth `
+        + `(${cfg.layers.map((l, i) => isConfigured(l)
+            ? `${l.label} to ${depthForSlot(i)}` : null)
+            .filter(Boolean).join(", ")}), covering the whole map. It only `
+        + `ever adds to what you have drawn there, and can be undone.`;
+      body.append(e);
+      const er = document.createElement("div");
+      er.className = "row";
+      const w = document.createElement("button");
+      w.textContent = "Map layers to Smoke's elevations";
+      w.addEventListener("click", () => void writeSmokeElevation());
+      er.append(w);
+      if (Array.isArray(sceneMetadata[SMOKE_BACKUP_KEY])) {
+        const u = document.createElement("button");
+        u.textContent = "Undo";
+        u.title = "Put Smoke's elevation regions back exactly as they were.";
+        u.addEventListener("click", () => void restoreSmokeElevation());
+        er.append(u);
+      }
+      body.append(er);
+    }
   }
 
   /* A visible switch, because importing twenty-odd lights changes how a
@@ -777,6 +813,101 @@ async function rebuildPlan() {
   plan.target = target;
   importPlan = plan;
   renderImport();
+}
+
+/* ------------------------------------------------------------------ */
+/* Smoke & Spectre's elevation layers                                  */
+/* ------------------------------------------------------------------ */
+/* The map's extent in scene units, which is what an elevation region has
+ * to cover. Taken from the last import when there was one, since that
+ * knows the map's size in cells exactly, and measured off the map item
+ * otherwise. */
+async function mapRect() {
+  if (importedFloors.length && lastPlacement) {
+    const { sizeCells } = importedFloors[0].doc;
+    const { offset, dpi } = lastPlacement;
+    if (sizeCells && dpi > 0) {
+      return { x: offset.x, y: offset.y,
+               w: sizeCells.x * dpi, h: sizeCells.y * dpi };
+    }
+  }
+  const maps = selItems.length === 1 ? selItems
+    : allItems.filter((it) => it.layer === "MAP");
+  if (maps.length !== 1) return null;
+  try {
+    const b = await OBR.scene.items.getItemBounds([maps[0].id]);
+    return { x: b.min.x, y: b.min.y, w: b.width, h: b.height };
+  } catch {
+    return null;
+  }
+}
+
+/* The one place this extension writes a key belonging to someone else.
+ *
+ * HANDOFF 6.7.2 says not to, and the reasoning stands -- so this is
+ * built to be harmless if that reasoning turns out to matter: the
+ * regions already in the scene are kept, the previous value is copied
+ * into this extension's own namespace before anything changes, and
+ * "Undo" puts it back exactly. Running it twice adds nothing the second
+ * time.
+ */
+async function writeSmokeElevation() {
+  const rect = await mapRect();
+  if (!rect) {
+    setStatus("The map's extent is not known - import a map, or select the "
+      + "map image, first.", "warn");
+    return;
+  }
+  const added = regionsForLayers(cfg.layers, rect);
+  if (!added.length) {
+    setStatus("No layers have a height yet, so there is nothing to map.", "warn");
+    return;
+  }
+  const existing = readRegions(sceneMetadata);
+  const merged = mergeRegions(existing, added);
+  if (merged.length === existing.length) {
+    setStatus("Smoke already has a region for every layer.");
+    return;
+  }
+  try {
+    const update = { [SMOKE_ELEVATION_KEY]: merged };
+    // Back up only once: a second run must not overwrite the GM's
+    // original regions with our own merged version.
+    if (sceneMetadata[SMOKE_BACKUP_KEY] === undefined) {
+      update[SMOKE_BACKUP_KEY] = existing;
+    }
+    await step("writing Smoke's elevation regions", () =>
+      OBR.scene.setMetadata(update));
+    setStatus(`Added ${merged.length - existing.length} region(s) to Smoke & `
+      + `Spectre, one per layer at depths `
+      + `${added.map((r) => r.Depth).join(", ")}. They cover the whole map - `
+      + `reshape them in Smoke's elevation editor if its floors are not the `
+      + `same shape.`);
+  } catch (e) {
+    setStatus(`Could not write Smoke's elevation regions - ${describeError(e)}`, "bad");
+    recordError(e.cause !== undefined ? e.cause : e);
+  }
+}
+
+async function restoreSmokeElevation() {
+  const backup = sceneMetadata[SMOKE_BACKUP_KEY];
+  if (!Array.isArray(backup)) {
+    setStatus("Nothing to restore - this extension has not changed Smoke's "
+      + "elevation regions.", "warn");
+    return;
+  }
+  try {
+    await step("restoring Smoke's elevation regions", () =>
+      OBR.scene.setMetadata({
+        [SMOKE_ELEVATION_KEY]: backup,
+        [SMOKE_BACKUP_KEY]: undefined,
+      }));
+    setStatus(`Put Smoke's elevation regions back as they were `
+      + `(${backup.length} region(s)).`);
+  } catch (e) {
+    setStatus(`Could not restore - ${describeError(e)}`, "bad");
+    recordError(e.cause !== undefined ? e.cause : e);
+  }
 }
 
 /* ------------------------------------------------------------------ */

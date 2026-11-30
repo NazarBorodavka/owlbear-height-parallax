@@ -293,9 +293,23 @@ Two things to know when using Smoke:
   Its toolbar numbers them 1–5, the same count as this extension's slots,
   so keep the numbering parallel and toggle both.
 
-**Smoke's own five elevation layers are not set from here yet.** Its
-toolbar numbers them 1–5, the same count as this extension's slots, so
-keep the numbering parallel and toggle both for now.
+**Smoke's five elevation layers can be driven from the five slots.**
+Press **Map layers to Smoke's elevations** in the import section: it adds
+one elevation region per configured layer, at the matching depth (slot 1
+→ depth 1, and so on), covering the map.
+
+Two caveats worth reading before you press it:
+
+* This is the only place the extension writes a key belonging to another
+  extension. It is built not to hurt: regions you drew in Smoke are kept,
+  the previous value is copied into this extension's own namespace first,
+  pressing it twice adds nothing, and **Undo** restores exactly what was
+  there.
+* Smoke's elevation is **spatial** — its vision lines carry no elevation
+  of their own, so a floor's walls cannot be tagged with a floor. The
+  regions added therefore all cover the whole map at different depths,
+  because that is what a stack of storeys is. Reshape them in Smoke's own
+  elevation editor if your floors are not the same shape.
 
 If anything stops working after a Smoke update — or to teach this
 extension a format it does not know yet — the **Inspect selection**

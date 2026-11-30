@@ -667,6 +667,67 @@ check("the inspector dumps every metadata key on the selection",
 mock.setSelection([]);
 
 
+/* --- mapping the layers onto Smoke's elevation depths ------------- */
+/* Smoke keeps elevation as polygon regions in its OWN scene metadata,
+ * with a capitalised Points/Depth shape and depths 1-5; its vision lines
+ * carry no elevation at all. Writing that key is the one place this
+ * extension touches another's data, so the rules it has to keep are the
+ * point of these checks: never destroy, always reversible. */
+const SMOKE_ELEV = "com.battle-system.smoke/elevationMapping";
+const SMOKE_BACKUP = "com.candlewickstudio.heightlayers/smokeElevationBackup";
+const drawnByHand = [{
+  Points: [{ x: 10, y: 10 }, { x: 90, y: 10 }, { x: 50, y: 80 }, { x: 10, y: 10 }],
+  Depth: 2,
+}];
+await OBR.scene.setMetadata({ [SMOKE_ELEV]: drawnByHand });
+await tick();
+
+document.getElementById("importDetails").open = true;
+const mapBtn = await waitFor("the elevation button",
+  () => importButtons().find((b) => /Map layers to Smoke/.test(b.textContent)));
+const configuredCount = normaliseConfig(mock.store.metadata[CONFIG_KEY])
+  .layers.filter((l) => l.heightCells !== null).length;
+mapBtn.click();
+await waitFor("the regions to be written",
+  () => (mock.store.metadata[SMOKE_ELEV] || []).length > drawnByHand.length);
+
+const regions = mock.store.metadata[SMOKE_ELEV];
+check("the region the GM drew is kept, untouched and first",
+      JSON.stringify(regions[0]) === JSON.stringify(drawnByHand[0]),
+      JSON.stringify(regions[0]));
+check("one region is added per configured layer",
+      regions.length === drawnByHand.length + configuredCount,
+      `${regions.length} regions for ${configuredCount} layers`);
+check("at depths numbered from 1, as Smoke numbers them",
+      JSON.stringify(regions.slice(drawnByHand.length).map((r) => r.Depth))
+        === JSON.stringify(Array.from({ length: configuredCount }, (_, i) => i + 1)),
+      regions.map((r) => r.Depth).join(","));
+check("the polygons are closed, as Smoke's own are",
+      regions.slice(drawnByHand.length).every((r) =>
+        r.Points.length >= 4
+        && r.Points[0].x === r.Points[r.Points.length - 1].x
+        && r.Points[0].y === r.Points[r.Points.length - 1].y));
+check("the previous value is backed up under OUR namespace, not Smoke's",
+      JSON.stringify(mock.store.metadata[SMOKE_BACKUP]) === JSON.stringify(drawnByHand),
+      JSON.stringify(mock.store.metadata[SMOKE_BACKUP]));
+
+// Running it again must not pile up duplicates.
+const before = JSON.stringify(mock.store.metadata[SMOKE_ELEV]);
+importButtons().find((b) => /Map layers to Smoke/.test(b.textContent)).click();
+await waitFor("the second run to report back",
+  () => /already has a region/.test($("#status").textContent));
+check("running it twice changes nothing",
+      JSON.stringify(mock.store.metadata[SMOKE_ELEV]) === before);
+
+const undoBtn = await waitFor("the undo button",
+  () => importButtons().find((b) => b.textContent === "Undo"));
+undoBtn.click();
+await waitFor("Smoke's regions to be restored",
+  () => (mock.store.metadata[SMOKE_ELEV] || []).length === drawnByHand.length);
+check("undo puts Smoke's regions back exactly as they were",
+      JSON.stringify(mock.store.metadata[SMOKE_ELEV]) === JSON.stringify(drawnByHand),
+      JSON.stringify(mock.store.metadata[SMOKE_ELEV]));
+
 /* --- the scene scan, which is how an undocumented format gets read --- */
 /* Selecting the right item only helps if you know which item to select,
  * and for learning a neighbour's format that is the hard part. The scan
