@@ -26,7 +26,7 @@
  *     the kind of competition that work was trying to avoid.
  */
 import OBR, {
-  buildWall, buildImageUpload,
+  buildPath, buildLine, buildShape, buildImageUpload, Command,
 } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import {
   CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, TRACKER_RECT_KEY,
@@ -97,6 +97,7 @@ let applying = false;
 let hiddenCount = 0;
 let importPlan = null;       // the parsed, previewed, not-yet-applied import
 let importStorey = 3;        // cells per storey; the one derived-height knob
+let importLights = true;     // DA exports lights; bringing them in is free
 let viewportRect = null;     // this client's visible scene rect, read on demand
 let syncMine = false;        // THIS client is broadcasting its view
 let syncOthers = false;      // some OTHER client in the party is
@@ -421,6 +422,14 @@ function renderImport() {
   }, { min: HEIGHT_STEP, max: maxUsefulHeightCells(cfg), placeholder: "cells" }));
   body.append(r);
 
+  /* A visible switch, because importing twenty-odd lights changes how a
+   * scene looks and should not arrive as a surprise. */
+  const lightRow = document.createElement("div");
+  lightRow.className = "row";
+  lightRow.append(check("Also import each floor's lights", importLights,
+                        (v) => { importLights = v; }));
+  body.append(lightRow);
+
   renderArtwork(body);
 
   if (!importPlan) {
@@ -716,46 +725,107 @@ async function runImport() {
     }
 
     const toAdd = [];
+    const stroke = Math.max(2, target.dpi / 30);
     floors.forEach((f, slot) => {
       const s = toScene(f.doc, { dpi: target.dpi, offset: target.offset });
+      const stamp = (kind) => ({ [WALL_KEY]: { layer: slot, source: f.name, kind } });
+      /* Everything is attached to the map, so the walls travel with it if
+       * the GM nudges or re-places the image. VISIBLE is disabled because
+       * which floor is showing is this extension's decision (6.3), not
+       * the map's. */
+      const attach = (b) => (target.id
+        ? b.attachedTo(target.id).disableAttachmentBehavior(["VISIBLE"]) : b);
+
       // Both kinds of occluder become walls: line_of_sight is the
       // building, objects_line_of_sight is furniture that blocks sight.
-      // They differ for the parallax silhouette later, so the stamp
-      // records which is which rather than merging them now.
-      const add = (lines, kind) => {
+      // The stamp records which is which rather than merging them, since
+      // they differ for the parallax silhouette later.
+      const addWalls = (lines, kind) => {
         for (const points of lines) {
-          toAdd.push(
-            buildWall()
-              .points(points)
-              .doubleSided(true)
-              .blocking(true)
-              .name(`${f.label} ${kind}`)
-              .metadata({ [WALL_KEY]: { layer: slot, source: f.name, kind } })
-              .build());
+          toAdd.push(attach(buildPath()
+            .commands([
+              [Command.MOVE, points[0].x, points[0].y],
+              ...points.slice(1).map((p) => [Command.LINE, p.x, p.y]),
+            ])
+            .fillOpacity(0)
+            .strokeColor(WALL_COLOUR)
+            .strokeOpacity(1)
+            .strokeWidth(stroke)
+            .layer("FOG")
+            .name(`${f.label} ${kind}`)
+            .metadata(stamp(kind)))
+            .build());
         }
       };
-      add(s.walls, "wall");
-      add(s.objectWalls, "object");
+      addWalls(s.walls, "wall");
+      addWalls(s.objectWalls, "object");
+
       /* Doors. Dungeon Alchemist leaves a GAP in the walls where a door
        * is and describes it separately, so without these every doorway
-       * imports permanently open. `closed` decides whether it blocks. */
+       * imports permanently open. The door's own span carries the
+       * open/closed state for Dynamic Fog to act on. */
       for (const d of s.doors) {
-        toAdd.push(
-          buildWall()
-            .points(d.points)
-            .doubleSided(true)
-            .blocking(d.blocking)
-            .name(`${f.label} door${d.closed ? "" : " (open)"}`)
-            .metadata({ [WALL_KEY]: { layer: slot, source: f.name, kind: "door" } })
+        const [a, b] = d.points;
+        toAdd.push(attach(buildLine()
+          .startPosition(a)
+          .endPosition(b)
+          .strokeColor(DOOR_COLOUR)
+          .strokeOpacity(1)
+          .strokeWidth(stroke)
+          .layer("FOG")
+          .name(`${f.label} door${d.closed ? "" : " (open)"}`)
+          .metadata({
+            ...stamp("door"),
+            [FOG_DOORS_KEY]: [{
+              open: !d.closed,
+              start: { index: 0, distance: 0 },
+              end: { index: 0, distance: Math.hypot(b.x - a.x, b.y - a.y) },
+            }],
+          }))
+          .build());
+      }
+
+      if (importLights) {
+        const size = Math.max(16, target.dpi * 0.4);
+        for (const l of s.lights) {
+          toAdd.push(attach(buildShape()
+            .shapeType("CIRCLE")
+            .width(size).height(size)
+            .fillOpacity(0).strokeOpacity(0).strokeWidth(0)
+            .position(l.position)
+            .layer("PROP")
+            .locked(true)
+            .name(`${f.label} light`)
+            .metadata({
+              ...stamp("light"),
+              [FOG_LIGHT_KEY]: {
+                // `range` is in grid cells, like everything else in the
+                // file. Falloff and type are plain defaults for now --
+                // making them follow the layer's height is Phase 5, and
+                // wants tuning by eye on the real table.
+                attenuationRadius: l.rangeScene,
+                sourceRadius: 0,
+                falloff: 0.5,
+                innerAngle: 360,
+                outerAngle: 360,
+                lightType: "SECONDARY",
+              },
+            }))
             .build());
+        }
       }
     });
     /* A single non-finite coordinate makes the host reject the whole
      * batch, and it rejects without saying which item or why. Catching it
      * here names the cause instead -- it means the grid size or the map's
      * bounds came back unusable, not that the file was bad. */
-    const broken = toAdd.find((it) =>
-      it.points.some((pt) => !Number.isFinite(pt.x) || !Number.isFinite(pt.y)));
+    const coords = (it) => [
+      ...(it.commands || []).map((c) => [c[1], c[2]]).flat(),
+      ...(it.startPosition ? [it.startPosition.x, it.startPosition.y] : []),
+      ...(it.endPosition ? [it.endPosition.x, it.endPosition.y] : []),
+      it.position && it.position.x, it.position && it.position.y,
+    ].filter((v) => v !== undefined && v !== null);
+    const broken = toAdd.find((it) => coords(it).some((v) => !Number.isFinite(v)));
     if (broken) {
       throw new Error(`"${broken.name}" came out at a non-numeric position `
         + `(grid size ${target.dpi}, map corner `
@@ -787,9 +857,10 @@ async function runImport() {
         };
       });
     }));
-    const doors = toAdd.filter((i) => i.metadata[WALL_KEY].kind === "door").length;
-    setStatus(`Imported ${floors.length} floor(s), ${toAdd.length - doors} wall(s) `
-      + `and ${doors} door(s).`);
+    const count = (k) => toAdd.filter((i) => i.metadata[WALL_KEY].kind === k).length;
+    setStatus(`Imported ${floors.length} floor(s): `
+      + `${count("wall") + count("object")} wall(s), ${count("door")} door(s)`
+      + `${importLights ? `, ${count("light")} light(s)` : ""}.`);
     // Keep the parsed floors: their artwork is the only copy there is,
     // and extracting it is the next step.
     importedFloors = floors;
@@ -1283,6 +1354,31 @@ function renderErrorDetail() {
 /* ------------------------------------------------------------------ */
 /* Context menu (HANDOFF 6.6)                                          */
 /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/* What Owlbear actually accepts                                        */
+/* ------------------------------------------------------------------ */
+/* The SDK exports buildWall() and buildLight(), and HANDOFF 3.3 took
+ * that to mean walls and lights are native item types this extension can
+ * create. They are not: the host's addItems rejects them outright --
+ *
+ *   "items[0].type" must be [CURVE] / [IMAGE] / [LABEL] / [LINE] /
+ *   [POINTER] / [RULER] / [SHAPE] / [TEXT] / [PATH]   ... value "WALL"
+ *
+ * -- so an import of 48 walls failed as a single validation error with
+ * nothing to say which field was wrong.
+ *
+ * Vision and lighting in Owlbear are supplied by the official Dynamic Fog
+ * extension, which reads ordinary drawable items: a PATH on the FOG layer
+ * is a wall, a LINE on the FOG layer carrying its door metadata is a
+ * door, and an invisible circle SHAPE carrying its light metadata is a
+ * light. These are its namespaced keys, and the shapes of the values it
+ * expects are mirrored from a working importer rather than guessed.
+ */
+const FOG_DOORS_KEY = "rodeo.owlbear.dynamic-fog/doors";
+const FOG_LIGHT_KEY = "rodeo.owlbear.dynamic-fog/light";
+const WALL_COLOUR = "#222222";
+const DOOR_COLOUR = "#ff6b3d";
+
 const MENU_ID = "com.candlewickstudio.heightlayers/set-height";
 const asset = (f) => new URL(f, window.location.href).href;
 

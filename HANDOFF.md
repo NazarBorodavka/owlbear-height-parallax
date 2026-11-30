@@ -125,6 +125,37 @@ wall segments per layer," which is exactly what hand-authored dungeon
 rooms look like, and is not a real constraint for this use case.
 
 ### 3.3 Light and Wall items (`types/items/Light.d.ts`, `Wall.d.ts`)
+**CORRECTION (2026-11-30): these two types exist in the SDK and the host
+refuses to create them.** `addItems` rejected a `WALL` item outright:
+
+```
+"items[0].type" must be [CURVE] / [IMAGE] / [LABEL] / [LINE] /
+[POINTER] / [RULER] / [SHAPE] / [TEXT] / [PATH]      ... value "WALL"
+```
+
+So the claim below — "you are not building a lighting engine from
+scratch, you are creating/updating `Light` and `Wall` items" — is wrong
+in practice, and the paragraph it leads to about §6.7 interop is wrong
+with it. `buildWall()` and `buildLight()` are exported by the SDK and
+their output cannot be added to a scene.
+
+**What actually supplies vision and lighting is the official Dynamic Fog
+extension**, and it reads ordinary drawable items:
+
+| what | item | layer | metadata |
+|---|---|---|---|
+| wall | `PATH` (polyline, no fill) | `FOG` | none needed |
+| door | `LINE` | `FOG` | `rodeo.owlbear.dynamic-fog/doors`: `[{open, start:{index,distance}, end:{index,distance}}]` |
+| light | `SHAPE` circle, invisible | `PROP` | `rodeo.owlbear.dynamic-fog/light`: `{attenuationRadius, sourceRadius, falloff, innerAngle, outerAngle, lightType}` |
+
+Those key names and value shapes are mirrored from a working public
+importer, not guessed. §6.7's "guaranteed, native-standards baseline"
+should be read as "whatever Dynamic Fog reads" rather than "native `Wall`
+items" — the practical effect is the same, but the thing to generate is
+different. The mock in `tests/panel-smoke/` reproduces the host's type
+check, so a return to `WALL` items fails in the test suite rather than in
+a scene.
+
 ```ts
 type LightType = "PRIMARY" | "SECONDARY" | "AUXILIARY";
 interface Light extends Item {

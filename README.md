@@ -176,11 +176,14 @@ tall to show without smearing. Lower the storey height or raise the
 projector height — the panel recalculates the ceiling either way.
 
 **What you get:** layers named *Ground floor*, *Floor 1*, … at the
-derived heights, each enabled, each with native Owlbear `Wall` items for
-its walls, its furniture sight-blockers, and its **doors** — Dungeon
-Alchemist leaves a gap in the walls where a door goes and describes it
-separately, so without importing those every doorway would be
-permanently open. A closed door blocks sight; an open one does not. Re-importing replaces
+derived heights, each enabled, each with its walls, its furniture
+sight-blockers, its **doors** and (optionally) its **lights** — all in
+the form the official Dynamic Fog extension reads, and all attached to
+the map so they travel with it.
+
+Doors matter: Dungeon Alchemist leaves a *gap* in the walls where a door
+goes and describes it separately, so without importing those every
+doorway would be permanently open. A closed door imports closed. Re-importing replaces
 what a previous import created and leaves walls you drew by hand alone.
 
 ### Making the artwork swap with the floor
@@ -215,9 +218,10 @@ position and `OBR.assets.uploadImages` returns nothing, so an extension
 can fill your image library but cannot place a positioned item on the
 scene. Everything either side of that drag is automated.
 
-**Still not done:** lights are parsed and counted in the preview but not
-created as `Light` items; that is Phase 5, where they need height-aware
-falloff anyway.
+**Still rough:** lights import with a flat falloff and a fixed type.
+Making those follow the layer's height is Phase 5, and wants tuning by
+eye on the real table. Untick *"Also import each floor's lights"* if you
+would rather light the scene yourself.
 
 **If the walls land in the wrong place**, it is almost always one of
 three things: the wrong item was selected, the map is not scaled so one

@@ -439,30 +439,48 @@ importBtn.click();
 await waitFor("the import to finish",
   () => /Imported 3 floor\(s\)/.test($("#status").textContent));
 
-const walls = [...mock.store.items.values()].filter((i) => i.type === "WALL");
-check("walls, occluders and doors are created for every floor",
-      walls.length === 12, `created ${walls.length} (expected 3 x 4)`);
-check("the three kinds are kept distinguishable",
-      ["wall", "object", "door"].every((k) =>
-        walls.some((w) => w.metadata[WALL_KEY].kind === k)),
-      walls.map((w) => w.metadata[WALL_KEY].kind).join(","));
-check("walls block sight, which is the point of importing them",
-      walls.filter((w) => w.metadata[WALL_KEY].kind === "wall")
-        .every((w) => w.blocking === true));
-/* Dungeon Alchemist leaves a gap in the walls where a door is, so
- * without importing portals every doorway would be permanently open. */
-check("doors are imported, and a closed one blocks",
-      walls.filter((w) => w.metadata[WALL_KEY].kind === "door")
-        .every((w) => w.blocking === true));
+const imported = [...mock.store.items.values()].filter((i) => i.metadata[WALL_KEY]);
+const ofKind = (k) => imported.filter((i) => i.metadata[WALL_KEY].kind === k);
+// 3 floors x (2 walls + 1 furniture occluder + 1 door + 1 light).
+check("walls, occluders, doors and lights are created for every floor",
+      imported.length === 15, `created ${imported.length} (expected 3 x 5)`);
+// Per floor: 2 wall polylines, 1 furniture occluder, 1 door, 1 light.
+check("the four kinds are kept distinguishable",
+      ofKind("wall").length === 6 && ofKind("object").length === 3
+      && ofKind("door").length === 3 && ofKind("light").length === 3,
+      imported.map((w) => w.metadata[WALL_KEY].kind).join(","));
+
+/* The host rejects WALL and LIGHT items outright, whatever the SDK's
+ * builders suggest. Vision comes from the official Dynamic Fog
+ * extension, which reads ordinary drawables: a PATH on the fog layer is
+ * a wall, a LINE there carrying door metadata is a door, and an
+ * invisible circle carrying light metadata is a light. */
+check("walls are paths on the fog layer, which is what reads as a wall",
+      ofKind("wall").every((w) => w.type === "PATH" && w.layer === "FOG"),
+      ofKind("wall").map((w) => `${w.type}/${w.layer}`).join(","));
+check("doors are lines on the fog layer carrying their open state",
+      ofKind("door").every((d) => d.type === "LINE" && d.layer === "FOG"
+        && Array.isArray(d.metadata["rodeo.owlbear.dynamic-fog/doors"])),
+      JSON.stringify(ofKind("door")[0] && ofKind("door")[0].metadata));
+check("a closed door is imported closed",
+      ofKind("door").every((d) =>
+        d.metadata["rodeo.owlbear.dynamic-fog/doors"][0].open === false));
+check("lights are invisible circles carrying their radius",
+      ofKind("light").every((l) => l.type === "SHAPE" && l.fillOpacity === 0
+        && l.metadata["rodeo.owlbear.dynamic-fog/light"].attenuationRadius > 0),
+      JSON.stringify(ofKind("light")[0] && ofKind("light")[0].metadata));
+check("everything is attached to the map, so it travels with it",
+      imported.every((i) => i.attachedTo === "item-map2"),
+      imported.map((i) => i.attachedTo).join(","));
 
 /* The alignment arithmetic, end to end: source cell (7,2), map_origin
  * (2,1), dpi 150, map corner at (1000,500) -> 1000 + 5*150 = 1750,
  * 500 + 1*150 = 650. This is the number that silently goes wrong if
  * map_origin is not subtracted. */
-const firstWall = walls.find((w) => w.name === "Ground floor wall");
+const firstWall = ofKind("wall").find((w) => w.name === "Ground floor wall");
 check("wall coordinates land where the map actually is",
-      firstWall.points[0].x === 1750 && firstWall.points[0].y === 650,
-      JSON.stringify(firstWall.points[0]));
+      firstWall.commands[0][1] === 1750 && firstWall.commands[0][2] === 650,
+      JSON.stringify(firstWall.commands[0]));
 
 const after = normaliseConfig(mock.store.metadata[CONFIG_KEY]);
 check("three layers were configured automatically",
@@ -472,9 +490,9 @@ check("the layers are named after their floors",
       after.layers[0].label === "Ground floor" && after.layers[1].label === "Floor 1");
 check("the ground floor does not hide anything, the storeys above do",
       after.layers[0].hidesBelow === false && after.layers[1].hidesBelow === true);
-check("each layer remembers the walls that were made for it",
-      after.layers[0].wallItemIds.length === 4
-      && after.layers[1].wallItemIds.length === 4,
+check("each layer remembers the items that were made for it",
+      after.layers[0].wallItemIds.length === 5
+      && after.layers[1].wallItemIds.length === 5,
       after.layers.map((l) => l.wallItemIds.length).join(","));
 check("and the name its artwork will be given",
       after.layers[1].artworkName === "Tavern - Floor 1",
@@ -482,7 +500,7 @@ check("and the name its artwork will be given",
 
 /* Re-importing must replace, not accumulate -- and must not touch walls
  * the GM drew by hand. */
-mock.seedItem({ ...mkItem("hand-drawn", "My own wall", { layer: "FOG" }), type: "WALL" });
+mock.seedItem({ ...mkItem("hand-drawn", "My own wall", { layer: "FOG" }), type: "PATH" });
 document.getElementById("importDetails").open = true;
 const input2 = await waitFor("the file picker again",
   () => document.querySelector("#importBody input[type=file]"));
@@ -495,10 +513,9 @@ const btn2 = await waitFor("the re-import button",
 btn2.click();
 await waitFor("the re-import to finish",
   () => /Imported 1 floor\(s\)/.test($("#status").textContent));
-const walls2 = [...mock.store.items.values()].filter((i) => i.type === "WALL");
+const walls2 = [...mock.store.items.values()].filter((i) => i.metadata[WALL_KEY]);
 check("a re-import replaces the previous import rather than stacking it",
-      walls2.filter((w) => w.metadata[WALL_KEY]).length === 4,
-      `${walls2.filter((w) => w.metadata[WALL_KEY]).length} imported walls remain`);
+      walls2.length === 5, `${walls2.length} imported items remain`);
 check("and leaves walls the GM drew by hand alone",
       !!mock.store.items.get("hand-drawn"));
 

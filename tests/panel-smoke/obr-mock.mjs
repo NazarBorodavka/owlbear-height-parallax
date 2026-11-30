@@ -64,14 +64,25 @@ function builder(base) {
   const b = {};
   for (const k of ["name", "description", "zIndex", "locked", "metadata",
                    "position", "rotation", "scale", "visible", "layer",
-                   "attachedTo", "id", "points", "doubleSided", "blocking",
-                   "disableHit", "disableAutoZIndex"]) {
+                   "attachedTo", "id", "disableHit", "disableAutoZIndex",
+                   "disableAttachmentBehavior", "commands", "fillRule",
+                   "fillColor", "fillOpacity", "strokeColor", "strokeOpacity",
+                   "strokeWidth", "strokeDash", "startPosition", "endPosition",
+                   "width", "height", "shapeType", "style"]) {
     b[k] = (v) => { item[k] = v; return b; };
   }
   b.build = () => item;
   return b;
 }
-export const buildWall = () => builder({ type: "WALL", layer: "FOG" });
+/* Only the item types the host actually accepts from addItems. WALL and
+ * LIGHT are deliberately absent: the SDK exports builders for them, but
+ * the host rejects them -- "items[0].type" must be [CURVE] / [IMAGE] /
+ * [LABEL] / [LINE] / [POINTER] / [RULER] / [SHAPE] / [TEXT] / [PATH].
+ * Leaving them out of the mock means going back to them fails here too. */
+export const buildPath = () => builder({ type: "PATH", layer: "DRAWING" });
+export const buildLine = () => builder({ type: "LINE", layer: "DRAWING" });
+export const buildShape = () => builder({ type: "SHAPE", layer: "DRAWING" });
+export const Command = { MOVE: 0, LINE: 1, QUAD: 2, CONIC: 3, CUBIC: 4, CLOSE: 5 };
 /* ImageUpload is an asset-library entry, not a scene item: it has no
  * position, which is exactly why floor artwork cannot be placed
  * automatically and has to be dragged in. */
@@ -85,7 +96,6 @@ export const buildImageUpload = (file) => {
   b.build = () => up;
   return b;
 };
-export const buildLight = () => builder({ type: "LIGHT", layer: "LIGHT" });
 
 const playerPayload = () => ({ id: "me", selection: store.selection.slice(),
                                syncView: store.syncMine });
@@ -154,6 +164,16 @@ const OBR = {
     },
     items: {
       async addItems(items) {
+        /* The host's own type check, reproduced: these are the types it
+         * accepts, and the real one rejected an item of type WALL with a
+         * ValidationError naming every alternative it was not. */
+        const ALLOWED = new Set(["CURVE", "IMAGE", "LABEL", "LINE", "POINTER",
+                                 "RULER", "SHAPE", "TEXT", "PATH"]);
+        const bad = items.find((i) => !ALLOWED.has(i.type));
+        if (bad) {
+          throw { error: { name: "ValidationError", rejected: bad.type,
+            message: `"items[0]" does not match any of the allowed types` } };
+        }
         /* The host rejects across a postMessage boundary and does not
          * always reject with an Error. Reproducing that is the only way
          * to prove the panel reports something useful rather than the
