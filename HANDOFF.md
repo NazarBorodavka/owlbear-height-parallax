@@ -295,7 +295,10 @@ Per-item metadata key (on any token or prop the GM wants to place on a
 floor other than ground level — req. 6):
 ```jsonc
 // item.metadata["com.candlewickstudio.heightlayers/heightCells"] = 3.0
+// item.metadata["com.candlewickstudio.heightlayers/layerMember"] = 1
 ```
+The second key is the layer SLOT an item belongs to, which is not the
+same question as its height — see §7's Phase 2 notes.
 A number, same units as `layers[].heightCells`, **absent or 0 = ground**.
 Do not key this by "layer index" (0-4) — key it by the actual height
 value. Layer *slots* in the config are just the UI's way of letting the
@@ -641,7 +644,17 @@ things the implementation had to settle that §6.3 does not state:
 - **A token standing on a layer that is then switched off stays
   visible** — the predicate's own answer, and the right one: the mini is
   still there at the right map position, you have simply stopped drawing
-  the roof under it. (The Phase 0 spike hides it, because a disc floating
+  the roof under it.
+- **Layer MEMBERSHIP is a second, separate idea** (`…/layerMember`, a
+  slot index): an item bound to a layer is hidden when that layer is
+  switched off. Height says where something sits; membership says which
+  floor it is part of. A floor's artwork is part of its floor; a mini
+  standing on that floor is not. Together with the height predicate this
+  makes a multi-storey map's artwork swap by itself — the lower floor's
+  image is hidden because something taller is shown, the upper floor's
+  because its own layer is off — with no "which is the topmost enabled
+  layer" special case anywhere. Map-layer items participate only when
+  bound, so an ordinary backdrop keeps its immunity. (The Phase 0 spike hides it, because a disc floating
   over rendered 3D geometry looks broken; that is a rendering question,
   not a visibility one.)
 

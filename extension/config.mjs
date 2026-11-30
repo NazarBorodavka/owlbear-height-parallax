@@ -26,6 +26,18 @@
 export const NAMESPACE = "com.candlewickstudio.heightlayers";
 export const CONFIG_KEY = `${NAMESPACE}/config`;
 export const HEIGHT_KEY = `${NAMESPACE}/heightCells`;
+/* Binds an item to a layer SLOT, as opposed to a height.
+ *
+ * Height says where something sits; membership says which floor it
+ * belongs to, and therefore that it should disappear when that floor is
+ * switched off. They are different questions and conflating them gets
+ * both wrong: a mini standing on a roof has the roof's height but is not
+ * part of the roof, and should stay visible when the roof is hidden
+ * (HANDOFF 6.3). A floor's ARTWORK is part of it and should not.
+ *
+ * Value: the slot index, 0-4. */
+export const MEMBER_KEY = `${NAMESPACE}/layerMember`;
+
 /* Stamped on every Wall item this extension generates from an import, so
  * a re-import can replace exactly what it created last time and nothing
  * the GM drew by hand. Value: { layer: <slot index>, source: <filename> }. */
@@ -338,5 +350,12 @@ export function itemHeight(item) {
  * entirely inside our own namespace. Used by the test suite as an
  * executable form of HANDOFF 4.2 rather than a promise in a comment. */
 export function keysWritten(cfg) {
-  return [CONFIG_KEY, HEIGHT_KEY, WALL_KEY];
+  return [CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY];
+}
+
+/* Which layer slot an item is bound to, or null. */
+export function itemLayerMember(item) {
+  const m = item && item.metadata ? item.metadata[MEMBER_KEY] : undefined;
+  if (typeof m !== "number" || !Number.isInteger(m)) return null;
+  return m >= 0 && m < LAYER_SLOTS ? m : null;
 }

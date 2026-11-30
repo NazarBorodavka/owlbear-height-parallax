@@ -55,6 +55,14 @@ async function waitFor(what, cond, ms = 4000) {
     await new Promise((r) => setTimeout(r, 20));
   }
 }
+/* Write a config the way another client would, rather than by driving
+ * the whole UI for setup that is not what is being tested. */
+async function saveCfg(mutate) {
+  const cur = normaliseConfig(mock.store.metadata[CONFIG_KEY]);
+  mutate(cur);
+  await OBR.scene.setMetadata({ [CONFIG_KEY]: cur });
+  await tick();
+}
 const importBody = () => document.getElementById("importBody");
 const importButton = () => [...importBody().querySelectorAll("button")]
   .find((b) => /^Import /.test(b.textContent));
@@ -220,6 +228,72 @@ check("'Show everything' switches every layer off",
       normaliseConfig(mock.store.metadata[CONFIG_KEY]).layers.every((l) => !l.enabled));
 check("'Show everything' still leaves the GM's own hidden item alone",
       it("item-manual").visible === false);
+
+/* --- floor artwork swapping with the active layer ------------------ */
+/* The thing a multi-storey map needs: bind each floor's image to its
+ * layer and exactly one floor's artwork is visible at a time, with no
+ * further input. Two rules produce that between them -- the ground
+ * floor's image goes because a taller floor is shown, the upper floor's
+ * because its own layer was switched off -- so both directions are
+ * driven here. */
+await saveCfg((c) => {
+  c.layers[0] = { ...c.layers[0], label: "Ground floor", heightCells: 0,
+                  hidesBelow: false, enabled: true };
+  c.layers[1] = { ...c.layers[1], label: "Floor 1", heightCells: 3,
+                  hidesBelow: true, enabled: true };
+});
+mock.seedItem(mkItem("art-ground", "Ground floor art", { layer: "MAP" }));
+mock.seedItem(mkItem("art-upper", "Floor 1 art", { layer: "MAP" }));
+
+for (const [id, slot] of [["art-ground", 0], ["art-upper", 1]]) {
+  mock.setSelection([id]);
+  await waitFor(`${id} selected`,
+    () => $("#selBadge").textContent.includes(id === "art-ground" ? "Ground floor art" : "Floor 1 art"));
+  // Two .quick rows: heights first, then membership. The membership one
+  // is what binds the artwork to the floor.
+  const target = await waitFor(`the bind button for ${id}`, () => {
+    const rows = [...document.querySelectorAll("#selBody .quick")];
+    if (rows.length < 2) return null;
+    return [...rows[1].querySelectorAll("button")]
+      .find((b) => b.textContent === (slot === 0 ? "Ground floor" : "Floor 1"));
+  });
+  target.click();
+  await waitFor(`${id} bound`,
+    () => mock.store.items.get(id).metadata["com.candlewickstudio.heightlayers/layerMember"] === slot);
+}
+mock.setSelection([]);
+
+const visibleArt = () => ["art-ground", "art-upper"]
+  .filter((id) => mock.store.items.get(id).visible);
+
+await waitFor("the upper floor's art to take over",
+  () => visibleArt().length === 1);
+check("with the upper floor on, only its artwork shows",
+      visibleArt().join() === "art-upper", visibleArt().join());
+
+// Switch Floor 1 off from the strip, exactly as a GM would.
+strip()[1].click();
+await waitFor("the ground floor art to come back",
+  () => mock.store.items.get("art-ground").visible);
+check("switching that floor off brings the ground floor's artwork back",
+      visibleArt().join() === "art-ground", visibleArt().join());
+
+strip()[1].click();
+await waitFor("the upper art again", () => mock.store.items.get("art-upper").visible);
+check("and switching it on swaps back, with no further input",
+      visibleArt().join() === "art-upper", visibleArt().join());
+
+check("binding also set the artwork's height, which the swap needs",
+      mock.store.items.get("art-upper")
+        .metadata["com.candlewickstudio.heightlayers/heightCells"] === 3);
+
+/* An unbound map image keeps its immunity: without this, any enabled
+ * roof would hide the whole map. */
+mock.seedItem(mkItem("plain-backdrop", "Backdrop", { layer: "MAP" }));
+await OBR.scene.items.updateItems([], () => {});
+await tick();
+check("an unbound map image is never hidden",
+      mock.store.items.get("plain-backdrop").visible === true);
 
 /* --- no timers (HANDOFF 4.3) -------------------------------------- */
 const writesBefore = spy.metadataWrites.length;

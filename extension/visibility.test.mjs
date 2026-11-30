@@ -154,3 +154,109 @@ test("applying the rule never touches position", () => {
   applyShow(it);
   assert.equal(JSON.stringify(it.position), before);
 });
+
+/* ------------------------------------------------------------------ */
+/* Layer membership: a floor's artwork swapping with the floor          */
+/* ------------------------------------------------------------------ */
+import { MEMBER_KEY } from "./config.mjs";
+import { boundToDisabledLayer } from "./visibility.mjs";
+
+/* A building as the Dungeon Alchemist import leaves it: a ground floor
+ * that hides nothing because it IS the map, and storeys above it that
+ * do. Each floor's artwork is a map-layer image bound to its slot. */
+function building(floors = 2) {
+  const c = defaultConfig();
+  for (let i = 0; i < floors; i++) {
+    c.layers[i] = {
+      ...c.layers[i],
+      label: i === 0 ? "Ground floor" : `Floor ${i}`,
+      heightCells: i * 3,
+      hidesBelow: i > 0,
+      enabled: true,
+    };
+  }
+  return c;
+}
+const art = (slot, height) => ({
+  id: `art${slot}`, name: `Floor ${slot} art`, layer: "MAP", visible: true,
+  position: { x: 0, y: 0 }, rotation: 0, scale: { x: 1, y: 1 },
+  metadata: { [HEIGHT_KEY]: height, [MEMBER_KEY]: slot },
+});
+
+test("exactly one floor's artwork is visible at a time", () => {
+  const c = building(3);
+  const items = [art(0, 0), art(1, 3), art(2, 6)];
+  const show = (cfg) => {
+    const { hide, show } = planVisibility(cfg, items);
+    for (const it of items) {
+      if (hide.includes(it.id)) applyHide(it);
+      if (show.includes(it.id)) applyShow(it);
+    }
+    return items.filter((i) => i.visible).map((i) => i.id);
+  };
+  assert.deepEqual(show(c), ["art2"], "all floors on: the top one shows");
+  c.layers[2].enabled = false;
+  assert.deepEqual(show(c), ["art1"], "top floor off: the one below shows");
+  c.layers[1].enabled = false;
+  assert.deepEqual(show(c), ["art0"], "both off: the ground floor shows");
+  c.layers[2].enabled = true;
+  assert.deepEqual(show(c), ["art2"], "and back again");
+});
+
+test("the two rules that produce that are genuinely different", () => {
+  const c = building(2);
+  // The ground floor's art goes because something taller is shown...
+  assert.equal(isHiddenByLayers(c, 0), true);
+  assert.equal(boundToDisabledLayer(c, art(0, 0)), false);
+  // ...and the upper floor's art goes because its own floor is off,
+  // which no height comparison could express: it sits at the same height
+  // as the layer hiding it, and a strict > never hides that.
+  c.layers[1].enabled = false;
+  assert.equal(isHiddenByLayers(c, 3), false);
+  assert.equal(boundToDisabledLayer(c, art(1, 3)), true);
+});
+
+test("a map image the GM never bound is still never touched", () => {
+  // The exception is for bound items only. An ordinary backdrop must
+  // keep its old immunity, or any enabled roof hides the whole map.
+  const c = building(2);
+  const backdrop = { id: "bd", layer: "MAP", visible: true, metadata: {} };
+  assert.equal(participates(backdrop), false);
+  assert.deepEqual(planVisibility(c, [backdrop]), { hide: [], show: [] });
+});
+
+test("a binding to an empty slot is dormant, not destructive", () => {
+  // Clearing a slot's height must not make its artwork vanish with no
+  // visible cause.
+  const c = defaultConfig();
+  c.layers[1].enabled = false;              // configured? no: no height
+  assert.equal(boundToDisabledLayer(c, art(1, 3)), false);
+  c.layers[1].heightCells = 3;
+  assert.equal(boundToDisabledLayer(c, art(1, 3)), true);
+});
+
+test("a binding to a nonsense slot is ignored", () => {
+  const c = building(2);
+  for (const bad of [-1, 99, 1.5, "1", null, {}]) {
+    const it = { ...art(1, 3), metadata: { [MEMBER_KEY]: bad } };
+    assert.equal(boundToDisabledLayer(c, it), false, `for ${JSON.stringify(bad)}`);
+  }
+});
+
+test("membership changes show up in the signature", () => {
+  const items = [art(1, 3)];
+  const before = relevantSignature(items);
+  items[0].metadata[MEMBER_KEY] = 2;
+  assert.notEqual(relevantSignature(items), before);
+});
+
+test("a mini on a roof is not a member of it", () => {
+  // The distinction that justifies having two concepts: the token keeps
+  // the roof's height and stays visible when the roof is switched off,
+  // while the roof's own artwork does not.
+  const c = building(2);
+  const mini = item("mini", 3);
+  c.layers[1].enabled = false;
+  const plan = planVisibility(c, [mini, art(1, 3)]);
+  assert.deepEqual(plan.hide, ["art1"]);
+});

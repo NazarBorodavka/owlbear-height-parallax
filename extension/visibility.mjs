@@ -30,7 +30,9 @@
  *     happens when the plan is non-empty -- which, for a position-only
  *     change, it never is. HANDOFF 4.3 is about exactly this.
  */
-import { HEIGHT_KEY, NAMESPACE, isConfigured, itemHeight } from "./config.mjs";
+import {
+  HEIGHT_KEY, MEMBER_KEY, NAMESPACE, isConfigured, itemHeight, itemLayerMember,
+} from "./config.mjs";
 
 /* The mark. Our namespace, so it falls under the same guarantee as
  * everything else this extension writes (HANDOFF 4.2). */
@@ -51,7 +53,35 @@ export const PARTICIPATING_LAYERS = new Set([
 ]);
 
 export function participates(item) {
-  return !!item && PARTICIPATING_LAYERS.has(item.layer);
+  if (!item) return false;
+  // A map-layer item is excluded by default, for the reason above -- but
+  // not when the GM has explicitly bound it to a floor. That binding is
+  // the statement "this image IS that floor", and acting on it is the
+  // whole point of having made it. Without this exception a floor's
+  // artwork could never be swapped, which is the one thing floor artwork
+  // needs to do.
+  if (itemLayerMember(item) !== null) return true;
+  return PARTICIPATING_LAYERS.has(item.layer);
+}
+
+/* An item bound to a layer disappears with that layer.
+ *
+ * This is what makes a floor's artwork swap on its own: the ground floor
+ * image is hidden by the height rule as soon as an upper floor is shown
+ * (its height is below that floor's), and the upper floor's image is
+ * hidden by THIS rule as soon as that floor is switched off. Between the
+ * two, exactly one floor's artwork is visible at a time, with no
+ * special-casing of "which is the topmost enabled layer".
+ *
+ * A binding to a slot with no height set is dormant rather than
+ * hiding: clearing a slot's height should not make artwork vanish with
+ * no obvious cause.
+ */
+export function boundToDisabledLayer(cfg, item) {
+  const slot = itemLayerMember(item);
+  if (slot === null) return false;
+  const layer = cfg.layers[slot];
+  return isConfigured(layer) && !layer.enabled;
 }
 
 /* HANDOFF 6.3's predicate. A plain loop over the five slots rather than a
@@ -81,7 +111,8 @@ export function planVisibility(cfg, items) {
   const show = [];
   for (const item of items) {
     if (!participates(item)) continue;
-    const hidden = isHiddenByLayers(cfg, itemHeight(item));
+    const hidden = boundToDisabledLayer(cfg, item)
+      || isHiddenByLayers(cfg, itemHeight(item));
     if (hidden) {
       // Already invisible? Then either we hid it (nothing to do) or the
       // GM did (leave it alone, and do NOT mark it -- marking it would
@@ -124,7 +155,9 @@ export function relevantSignature(items) {
   for (const it of items) {
     if (!participates(it)) continue;
     const h = it.metadata ? it.metadata[HEIGHT_KEY] : undefined;
-    s += `${it.id}:${h === undefined ? "" : h}:${it.visible ? 1 : 0}:${markedByUs(it) ? 1 : 0};`;
+    const m = it.metadata ? it.metadata[MEMBER_KEY] : undefined;
+    s += `${it.id}:${h === undefined ? "" : h}:${m === undefined ? "" : m}`
+       + `:${it.visible ? 1 : 0}:${markedByUs(it) ? 1 : 0};`;
   }
   return s;
 }

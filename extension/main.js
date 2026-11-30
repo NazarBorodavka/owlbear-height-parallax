@@ -27,7 +27,8 @@
  */
 import OBR, { buildWall } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import {
-  CONFIG_KEY, HEIGHT_KEY, WALL_KEY, TRACKER_RECT_KEY, HEIGHT_STEP, HEIGHT_MAX,
+  CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, TRACKER_RECT_KEY,
+  HEIGHT_STEP, HEIGHT_MAX, itemLayerMember,
   defaultConfig, normaliseConfig, snapHeight, isConfigured, itemHeight,
   viewpointHeightCells, maxUsefulHeightCells, displacementFactor,
   effectiveRect, nadirScene,
@@ -258,6 +259,40 @@ async function setItemHeights(ids, height) {
                      : `Returned ${ids.length} item(s) to ground level.`);
   } catch (e) {
     setStatus(`Could not set the height: ${e.message}`, "bad");
+  }
+  await refreshSelection();
+}
+
+/* Bind items to a layer slot, so they disappear when that layer is
+ * switched off. This is what makes a floor's artwork swap by itself: see
+ * boundToDisabledLayer in visibility.mjs for why membership and height
+ * have to be separate ideas.
+ *
+ * Binding also sets the item's height to the layer's, because artwork
+ * needs both halves to work: membership hides it when its own floor is
+ * off, and height hides it when a higher floor is shown. Setting one and
+ * not the other gives a floor image that will not go away under the
+ * storey above it. */
+async function setItemLayer(ids, slot) {
+  if (!ids.length) return;
+  try {
+    await OBR.scene.items.updateItems(ids, (items) => {
+      for (const it of items) {
+        if (slot === null) {
+          delete it.metadata[MEMBER_KEY];
+          continue;
+        }
+        it.metadata[MEMBER_KEY] = slot;
+        const h = cfg.layers[slot].heightCells;
+        if (h) it.metadata[HEIGHT_KEY] = h;
+        else delete it.metadata[HEIGHT_KEY];
+      }
+    });
+    setStatus(slot === null
+      ? `${ids.length} item(s) no longer belong to a layer.`
+      : `${ids.length} item(s) now belong to ${cfg.layers[slot].label}.`);
+  } catch (e) {
+    setStatus(`Could not set the layer: ${e.message}`, "bad");
   }
   await refreshSelection();
 }
@@ -764,6 +799,41 @@ function renderSelection() {
     q.append(b);
   });
   body.append(q);
+
+  /* The second, different question: not "how high is it" but "which
+   * floor is it part of". Only worth offering once there is a layer to
+   * belong to. */
+  const configured = cfg.layers.filter(isConfigured);
+  if (!configured.length) return;
+
+  const note = document.createElement("p");
+  note.className = "note";
+  note.textContent = "Belongs to a floor - hidden when that floor is "
+    + "switched off. This is how a floor's artwork swaps by itself: bind "
+    + "each floor's map image to its layer.";
+  body.append(note);
+
+  const members = [...new Set(selItems.map(itemLayerMember))];
+  const current = members.length === 1 ? members[0] : undefined;
+
+  const m = document.createElement("div");
+  m.className = "quick";
+  const none = document.createElement("button");
+  none.textContent = "Not a floor";
+  if (current === null) none.classList.add("on");
+  none.addEventListener("click", () => setItemLayer(selection, null));
+  m.append(none);
+  cfg.layers.forEach((l, i) => {
+    if (!isConfigured(l)) return;
+    const b = document.createElement("button");
+    b.textContent = l.label;
+    b.title = `Part of ${l.label}: hidden when that layer is off, and `
+      + `placed at ${fmtH(l.heightCells)}`;
+    if (current === i) b.classList.add("on");
+    b.addEventListener("click", () => setItemLayer(selection, i));
+    m.append(b);
+  });
+  body.append(m);
 }
 
 function renderProjector() {
