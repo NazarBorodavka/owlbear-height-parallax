@@ -1802,9 +1802,19 @@ async function onSceneReady(ready) {
   }
 }
 
+/* Run as soon as this module is evaluated, not inside onReady.
+ *
+ * "Connecting to Owlbear..." is index.html's own text, so it looks the
+ * same whether this script is running and waiting, or never ran at all.
+ * That cost a round of debugging when an inline bootstrap was silently
+ * blocked: the panel looked exactly like a slow connection. Stamping the
+ * build id into the corner the moment the code loads makes the two
+ * cases tell themselves apart -- no id means no script. */
+syncStylesheet();
+renderBuildId();
+setStatus("Loaded. Waiting for Owlbear...");
+
 OBR.onReady(async () => {
-  syncStylesheet();
-  renderBuildId();
   try {
     role = await OBR.player.getRole();
   } catch { /* role is only used for a hint */ }

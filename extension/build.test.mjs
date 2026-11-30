@@ -41,10 +41,19 @@ test("every local reference carries the build id", () => {
    * old stamped main.js, which it also has cached. That is how the first
    * version of this quietly achieved nothing. It busts main.js at
    * runtime instead, and main.js re-points the stylesheet. */
-  assert.doesNotMatch(read(out, "index.html"), /src="main\.js\?v=/);
+  assert.doesNotMatch(read(out, "index.html"), /src="[^"]*\?v=/);
   assert.doesNotMatch(read(out, "index.html"), /href="style\.css\?v=/);
-  assert.match(read(out, "index.html"), /import\(`\.\/main\.js\?v=\$\{Date\.now\(\)\}`\)/,
-               "index.html must cache-bust main.js at runtime");
+
+  /* And the bootstrap must stay an EXTERNAL file. The same code inline
+   * loads fine in a bare browser and silently does nothing inside
+   * Owlbear, whose extension iframe blocks inline scripts: the panel
+   * renders, the stylesheet applies, and no script ever runs. */
+  assert.match(read(out, "index.html"), /<script type="module" src="boot\.js"><\/script>/,
+               "the bootstrap must be loaded by src, never inline");
+  assert.doesNotMatch(read(out, "index.html"), /<script(?![^>]*\bsrc=)/,
+                      "index.html must contain no inline script");
+  assert.match(read(out, "boot.js"), /import\(`\.\/main\.js\?v=\$\{Date\.now\(\)\}`\)/,
+               "boot.js must cache-bust main.js at runtime");
   for (const dep of ["config.mjs", "visibility.mjs", "uvtt.mjs"]) {
     assert.match(read(out, "main.js"),
       new RegExp(`from "\\./${dep.replace(".", "\\.")}\\?v=${id}"`), dep);
@@ -61,8 +70,9 @@ test("stamping changes nothing except the references", () => {
   // ever matches more than it should, this is what catches it.
   const out = build();
   const id = idOf(out);
-  for (const f of ["main.js", "index.html", "height-menu.js", "height-menu.html",
-                   "config.mjs", "visibility.mjs", "uvtt.mjs"]) {
+  for (const f of ["main.js", "index.html", "boot.js", "height-menu.js",
+                   "height-menu.html", "config.mjs", "visibility.mjs",
+                   "uvtt.mjs"]) {
     const stripped = read(out, f).split(`?v=${id}`).join("")
       .replace(`const BUILD_ID = "${id}";`, 'const BUILD_ID = "dev";');
     assert.equal(stripped, readFileSync(join(ROOT, "extension", f), "utf8"),
@@ -89,7 +99,7 @@ test("tests and fixtures are never deployed", () => {
   assert.ok(!names.some((n) => n.endsWith(".test.mjs")), names.join(", "));
   assert.ok(!names.includes("fixtures"), names.join(", "));
   // ...and everything the extension actually needs is.
-  for (const n of ["manifest.json", "index.html", "main.js", "style.css",
+  for (const n of ["manifest.json", "index.html", "boot.js", "main.js", "style.css",
                    "icon.svg", "config.mjs", "visibility.mjs", "uvtt.mjs",
                    "height-menu.html", "height-menu.js"]) {
     assert.ok(names.includes(n), `${n} is missing from the build`);
