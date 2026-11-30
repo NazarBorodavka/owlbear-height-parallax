@@ -42,6 +42,11 @@ import {
   parseUvtt, toScene, planImport, imageMime, UvttError,
 } from "./uvtt.mjs";
 
+/* Replaced with a content hash by tools/build-manifest.mjs, and shown in
+ * the panel so that "which build is this" never has to be guessed at
+ * again. Stays "dev" under tools/serve.py, which sends no-store anyway. */
+const BUILD_ID = "dev";
+
 const $ = (id) => document.getElementById(id);
 
 /* Turn whatever was thrown into something a GM can act on.
@@ -1253,6 +1258,16 @@ function recordError(e) {
   renderErrorDetail();
 }
 
+function renderBuildId() {
+  let el = $("buildId");
+  if (!el) {
+    el = document.createElement("span");
+    el.id = "buildId";
+    $("status").parentElement.append(el);
+  }
+  el.textContent = BUILD_ID === "dev" ? "dev build" : `build ${BUILD_ID}`;
+}
+
 function renderErrorDetail() {
   let el = $("errorDetail");
   if (!lastErrorDetail) { if (el) el.remove(); return; }
@@ -1330,6 +1345,7 @@ async function onSceneReady(ready) {
 }
 
 OBR.onReady(async () => {
+  renderBuildId();
   try {
     role = await OBR.player.getRole();
   } catch { /* role is only used for a hint */ }

@@ -24,7 +24,10 @@
  *     node tools/build-manifest.mjs <baseUrl> [outDir]
  *     node tools/build-manifest.mjs https://user.github.io/repo dist
  */
-import { cpSync, readFileSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
+import {
+  cpSync, readFileSync, writeFileSync, rmSync, mkdirSync, readdirSync,
+} from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateManifest } from "./manifest-schema.mjs";
@@ -48,10 +51,62 @@ rmSync(outDir, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
 cpSync(SRC, outDir, {
   recursive: true,
-  // The tests live beside the code they test; they are not part of the
-  // deployed extension.
-  filter: (src) => !src.endsWith(".test.mjs"),
+  // The tests and their fixtures live beside the code they test; none of
+  // it is part of the deployed extension.
+  filter: (src) => !src.endsWith(".test.mjs") && !/[\\/]fixtures$/.test(src),
 });
+
+/* STAMP EVERY REFERENCE WITH A BUILD ID.
+ *
+ * GitHub Pages serves with `cache-control: max-age=600`, and a browser
+ * will happily keep running a ten-minute-old main.js inside Owlbear's
+ * extension iframe. A hard reload of the Owlbear tab does not reliably
+ * revalidate a cross-origin iframe's subresources, so "I pushed a fix"
+ * and "the fix is running" came apart twice while debugging a failed
+ * import -- the deployed file was already correct and the browser was
+ * not using it.
+ *
+ * Adding a content hash to every local reference makes that impossible:
+ * a changed file is a changed URL, and a URL the browser has never seen
+ * cannot be served from its cache. Unchanged files keep their id and stay
+ * cached, which is the point of the header in the first place.
+ *
+ * The id is also shown in the panel, so "which build am I looking at" is
+ * answerable without opening devtools.
+ */
+const hashOf = (dir) => {
+  const h = createHash("sha256");
+  for (const e of readdirSync(dir, { withFileTypes: true })
+                    .sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!e.isFile() || e.name === "manifest.json") continue;  // rewritten below
+    h.update(e.name).update(readFileSync(join(dir, e.name)));
+  }
+  return h.digest("hex").slice(0, 8);
+};
+
+function stamp(dir, id) {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const name = e.name;
+    if (!e.isFile() || !/\.(html|js|mjs)$/.test(name)) continue;
+    const file = join(dir, name);
+    let text = readFileSync(file, "utf8");
+    text = text
+      // <script src="main.js">, <link href="style.css">
+      .replace(/\b(src|href)="(?!https?:|\/\/|#)([^"?#]+\.(?:js|mjs|css|svg))"/g,
+               (_, attr, ref) => `${attr}="${ref}?v=${id}"`)
+      // import ... from "./config.mjs"
+      .replace(/from\s+"(\.\/[^"?]+\.m?js)"/g,
+               (_, ref) => `from "${ref}?v=${id}"`)
+      // asset("height-menu.html"), asset("icon.svg")
+      .replace(/asset\("([^"?]+)"\)/g, (_, ref) => `asset("${ref}?v=${id}")`)
+      // the id the panel displays
+      .replace(/const BUILD_ID = "[^"]*";/, `const BUILD_ID = "${id}";`);
+    writeFileSync(file, text);
+  }
+}
+
+const buildId = hashOf(outDir);
+stamp(outDir, buildId);
 
 const manifest = JSON.parse(readFileSync(join(SRC, "manifest.json"), "utf8"));
 const abs = (p) => `${baseUrl}/${String(p).replace(/^\/+/, "")}`;
@@ -77,7 +132,7 @@ if (problems.length) {
 
 writeFileSync(join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 
-console.log(`built ${outDir}`);
+console.log(`built ${outDir} (build ${buildId})`);
 console.log(`  icon    ${manifest.icon}`);
 console.log(`  popover ${manifest.action.popover}`);
 console.log(`\nAdd this to Owlbear Rodeo:\n  ${baseUrl}/manifest.json\n`);

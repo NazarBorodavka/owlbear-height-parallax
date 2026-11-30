@@ -46,6 +46,16 @@ bash tools/test.sh               # pure logic: the formulas, the save format,
 bash tests/run-panel-smoke.sh    # the real panel against a mock SDK, in headless Chrome
 ```
 
+It also builds the deployable copy and checks that every local reference
+carries a content hash. That stamping is why a pushed fix is a fix you
+are actually running: GitHub Pages serves with `cache-control:
+max-age=600`, and a browser will happily keep executing a ten-minute-old
+`main.js` inside Owlbear's extension iframe — a hard reload of the
+Owlbear tab does not reliably revalidate a cross-origin iframe's
+subresources. A changed file is now a changed URL, which cannot be served
+from cache. The build id is shown in the bottom corner of the panel, so
+"which build am I looking at" never needs guessing.
+
 The suite also validates `extension/manifest.json` against Owlbear's own
 limits (name 45 characters, description 128, version 16) and against its
 path rule. Those are enforced by the host at the moment someone pastes
