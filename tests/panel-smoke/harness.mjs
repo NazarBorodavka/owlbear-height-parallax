@@ -667,5 +667,31 @@ check("the inspector dumps every metadata key on the selection",
 mock.setSelection([]);
 
 
+/* --- the scene scan, which is how an undocumented format gets read --- */
+/* Selecting the right item only helps if you know which item to select,
+ * and for learning a neighbour's format that is the hard part. The scan
+ * sweeps every item and the scene itself. */
+mock.seedItem({ ...mkItem("smoke-line", "Vision Line (Line)", { layer: "POINTER" }),
+  type: "CURVE", visible: false, locked: true,
+  metadata: { "com.battle-system.smoke/isVisionLine": true,
+              "com.battle-system.smoke/elevationLayer": 2 } });
+await OBR.scene.items.updateItems([], () => {});
+await tick();
+document.getElementById("inspectDetails").open = true;
+const scanBtn = await waitFor("the scan button",
+  () => [...document.querySelectorAll("#inspectBody button")]
+    .find((b) => /Scan scene/.test(b.textContent)));
+scanBtn.click();
+const scan = await waitFor("the scan output",
+  () => { const p = document.getElementById("scanOut"); return p && p.textContent; });
+check("the scan finds another extension's keys and an example value",
+      scan.includes("com.battle-system.smoke")
+      && scan.includes("elevationLayer") && scan.includes('"example": 2'),
+      scan.slice(0, 200));
+check("it groups by namespace, so a neighbour's data is legible at a glance",
+      JSON.parse(scan)["com.battle-system.smoke"] !== undefined);
+check("and it reports where each key lives",
+      scan.includes("on CURVE"), scan.slice(0, 200));
+
 document.title = failures === 0 ? "SMOKE_PASS" : `SMOKE_FAIL_${failures}`;
 flush();

@@ -91,6 +91,7 @@ let sceneReady = false;
 let selection = [];          // item ids
 let selItems = [];           // the items themselves, for their current heights
 let trackerRect = null;      // read-only, may stay null forever
+let sceneMetadata = {};      // everything, for the inspector only
 let role = "PLAYER";
 let allItems = [];           // last seen scene items, for the visibility pass
 let lastSignature = null;
@@ -112,6 +113,7 @@ let syncActive = false;      // either of the above
  * scene metadata can predate this build, postdate it, or have been
  * written by a half-finished edit in another tab; see config.mjs. */
 function adoptMetadata(meta) {
+  sceneMetadata = meta || {};
   cfg = normaliseConfig(meta ? meta[CONFIG_KEY] : null);
   trackerRect = (meta && meta[TRACKER_RECT_KEY]) || null;
   renderAll();
@@ -387,15 +389,73 @@ function renderAll() {
  * It is read-only, and it is just as useful for "why is this token
  * hidden" as for reverse-engineering a neighbour.
  */
+/* Everything every extension has stored anywhere in this scene, grouped
+ * by namespace.
+ *
+ * Selecting the right item only works if you already know which item to
+ * select. For learning an undocumented neighbour's format that is the
+ * hard part -- Smoke & Spectre's elevation could live on the vision
+ * lines, on region polygons, or in scene metadata, and there is no way
+ * to tell from outside. So this sweeps all of it and reports the keys it
+ * finds with an example value each.
+ *
+ * Read-only, and nothing is written anywhere.
+ */
+function scanScene() {
+  const namespaces = new Map();   // prefix -> Map(key -> {count, sample})
+  const note = (key, value, where) => {
+    const prefix = String(key).split("/")[0];
+    if (!namespaces.has(prefix)) namespaces.set(prefix, new Map());
+    const keys = namespaces.get(prefix);
+    const id = `${key} (${where})`;
+    const seen = keys.get(id);
+    if (seen) { seen.count++; return; }
+    keys.set(id, { count: 1, sample: value });
+  };
+
+  for (const [k, v] of Object.entries(sceneMetadata || {})) note(k, v, "scene");
+  for (const it of allItems) {
+    for (const [k, v] of Object.entries(it.metadata || {})) {
+      note(k, v, `on ${it.type}`);
+    }
+  }
+
+  const out = {};
+  for (const [prefix, keys] of [...namespaces].sort()) {
+    out[prefix] = {};
+    for (const [id, { count, sample }] of [...keys].sort()) {
+      out[prefix][id] = { count, example: sample };
+    }
+  }
+  return out;
+}
+
 function renderInspector() {
   const body = $("inspectBody");
   if (!body) return;
   body.innerHTML = "";
+
+  const scanBtn = document.createElement("button");
+  scanBtn.textContent = "Scan scene for extension data";
+  scanBtn.title = "Lists every metadata key every extension has written to "
+    + "this scene, with an example value. Read-only.";
+  scanBtn.addEventListener("click", () => {
+    const pre = $("scanOut") || document.createElement("pre");
+    pre.id = "scanOut";
+    pre.className = "inspect";
+    pre.textContent = JSON.stringify(scanScene(), null, 1);
+    scanBtn.after(pre);
+  });
+  body.append(scanBtn);
+
   if (!selItems.length) {
-    body.innerHTML = `<p class="note">Select an item to see what every `
-      + `extension has stored on it. Useful for teaching this one to work `
-      + `with a fog extension whose format is not published: draw one of `
-      + `its walls, select it, and read the keys.</p>`;
+    const p = document.createElement("p");
+    p.className = "note";
+    p.textContent = "Select an item to see what every extension has stored "
+      + "on it, or scan the whole scene above. This is how to teach the "
+      + "import to work with an extension whose format is not published: "
+      + "make one of its things, then read the keys it wrote.";
+    body.append(p);
     return;
   }
   const dump = selItems.map((it) => ({

@@ -278,8 +278,19 @@ Two things to know when using Smoke:
   Its toolbar numbers them 1–5, the same count as this extension's slots,
   so keep the numbering parallel and toggle both.
 
-If anything stops working after a Smoke update, **Inspect selection** is
-how to find out what changed: draw one of its walls, select it, compare.
+**Smoke's own five elevation layers are not set from here yet.** Its
+toolbar numbers them 1–5, the same count as this extension's slots, so
+keep the numbering parallel and toggle both for now.
+
+If anything stops working after a Smoke update — or to teach this
+extension a format it does not know yet — the **Inspect selection**
+section has two tools, both read-only:
+
+* select an item to see everything every extension has stored on it;
+* **Scan scene for extension data** lists every metadata key written
+  anywhere in the scene, grouped by namespace, with an example value and
+  where it lives. That is how to find a format when you do not already
+  know which item is carrying it.
 
 ### The parallax spike, on the real table
 
