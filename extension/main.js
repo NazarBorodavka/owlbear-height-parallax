@@ -1812,7 +1812,15 @@ async function onSceneReady(ready) {
  * cases tell themselves apart -- no id means no script. */
 syncStylesheet();
 renderBuildId();
-setStatus("Loaded. Waiting for Owlbear...");
+/* Two very different failures used to look the same from here. isAvailable
+ * is the SDK's own answer to "am I embedded in Owlbear at all" -- it is
+ * false when the obrref parameter Owlbear puts on the popover URL is
+ * missing, and true when the only thing outstanding is the handshake. */
+setStatus(OBR.isAvailable
+  ? "Loaded. Waiting for Owlbear..."
+  : "Loaded, but not connected to Owlbear - this panel was opened outside "
+    + "it, or the popover URL lost its obrref parameter.",
+  OBR.isAvailable ? "" : "warn");
 
 OBR.onReady(async () => {
   try {

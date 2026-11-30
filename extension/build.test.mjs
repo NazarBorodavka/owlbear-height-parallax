@@ -54,6 +54,24 @@ test("every local reference carries the build id", () => {
                       "index.html must contain no inline script");
   assert.match(read(out, "boot.js"), /import\(`\.\/main\.js\?v=\$\{Date\.now\(\)\}`\)/,
                "boot.js must cache-bust main.js at runtime");
+
+  /* boot.js must import the SDK STATICALLY, and from the identical URL
+   * main.js uses. Two separate reasons, both of which fail silently:
+   *
+   * static, because the SDK's message bus only hears Owlbear's one-shot
+   * OBR_READY if it exists when that message arrives -- loading the SDK
+   * behind two serial fetches leaves the panel waiting forever;
+   *
+   * identical, because module records are keyed by resolved URL, so a
+   * different specifier would give main.js a second, unconnected SDK. */
+  const sdkIn = (f) => [...read(out, f)
+    .matchAll(/["'`](https:\/\/cdn\.jsdelivr\.net\/npm\/@owlbear-rodeo\/sdk@[^"'`]+)["'`]/g)]
+    .map((m) => m[1]);
+  assert.match(read(out, "boot.js"), /^import "https:\/\/cdn\.jsdelivr\.net\/npm\/@owlbear-rodeo\/sdk@[^"]+";$/m,
+               "boot.js must import the SDK statically");
+  assert.deepEqual([...new Set([...sdkIn("boot.js"), ...sdkIn("main.js")])].length, 1,
+    `boot.js and main.js must name the same SDK URL, got `
+    + `${JSON.stringify([...new Set([...sdkIn("boot.js"), ...sdkIn("main.js")])])}`);
   for (const dep of ["config.mjs", "visibility.mjs", "uvtt.mjs"]) {
     assert.match(read(out, "main.js"),
       new RegExp(`from "\\./${dep.replace(".", "\\.")}\\?v=${id}"`), dep);

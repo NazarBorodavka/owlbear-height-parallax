@@ -22,6 +22,26 @@
  * have seen that one. main.js is a single uncached fetch per panel open;
  * everything it imports is content-hashed and cached normally.
  */
+/* The SDK is imported HERE, statically, and that is load-bearing.
+ *
+ * Its message bus is created when the module evaluates, and it learns
+ * Owlbear is ready by receiving an OBR_READY message that is sent once.
+ * A bus that does not exist yet does not receive it, and OBR.onReady
+ * then never fires -- the panel loads and sits on "Waiting for
+ * Owlbear..." forever.
+ *
+ * A static import here is fetched as soon as this file is parsed, in
+ * parallel with everything else, which is as early as the SDK loaded
+ * back when index.html pointed straight at main.js. Putting it only in
+ * main.js would push it behind two serial fetches -- this file, then an
+ * intentionally uncacheable main.js.
+ *
+ * main.js imports the identical URL, so it gets this very instance:
+ * module records are keyed by resolved URL. Keep the two specifiers
+ * character-for-character the same.
+ */
+import "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
+
 import(`./main.js?v=${Date.now()}`).catch((e) => {
   const el = document.getElementById("status");
   if (!el) return;
