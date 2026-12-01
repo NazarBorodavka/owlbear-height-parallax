@@ -319,17 +319,19 @@ selection** pane. A vision line is an invisible, locked `CURVE` on the
 `POINTER` layer carrying `com.battle-system.smoke/*` flags, with
 `blocking` deciding passage — so an open door imports open.
 
-**Only the floor you are looking at is given to Smoke at all.** The
+**Only the floor you are looking at has walls in the scene at all.** The
 tallest layer switched on is the floor being shown; every other floor's
-walls and doors have Smoke's keys stripped *and* are moved off the
-`POINTER` layer its vision lines live on. Smoke then has nothing there:
-no door markers, no white wall lines, no sight blocking. Turn that floor
-back on and they are restored exactly, with the blocking they were
-imported with — a door imported open comes back open.
+walls, doors and windows are **deleted**, and rebuilt from geometry kept
+in the save format when you switch back. A door imported open comes back
+open.
 
-Both halves were needed. Removing the keys stopped the door markers and
-not the wall lines, so Smoke's wall drawing evidently keys off the layer
-an item sits on rather than off its metadata.
+Deleting them is not overkill — it is the only thing that works.
+**Owlbear shows hidden items to the GM at reduced opacity**, so a floor
+whose walls merely existed stayed on your screen however they were
+flagged: faintly, and in a different colour from Smoke's, because Smoke
+draws the ones it knows about and the rest were just ghosted curves. The
+door *markers* did follow the metadata, which is why doors looked fixed
+and walls did not.
 
 **Doors and windows are told apart.** Universal VTT has no window type,
 but Dungeon Alchemist renders a *closed* portal as a door and an *open*

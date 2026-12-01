@@ -64,6 +64,8 @@ async function saveCfg(mutate) {
   await tick();
 }
 const itemById = (id) => mock.store.items.get(id);
+// Clear the status so a stale message cannot satisfy the next wait.
+const setStatusForTest = () => { $("#status").textContent = "(waiting)"; };
 const importBody = () => document.getElementById("importBody");
 const placedBoundSlot = () => {
   const it = [...mock.store.items.values()]
@@ -505,13 +507,16 @@ await waitFor("the import to finish",
 
 const imported = [...mock.store.items.values()].filter((i) => i.metadata[WALL_KEY]);
 const ofKind = (k) => imported.filter((i) => i.metadata[WALL_KEY].kind === k);
-// 3 floors x (2 walls + 1 furniture occluder + 1 door + 1 light).
-check("walls, occluders, doors and lights are created for every floor",
-      imported.length === 15, `created ${imported.length} (expected 3 x 5)`);
-// Per floor: 2 wall polylines, 1 furniture occluder, 1 door, 1 light.
+/* A light per floor, but walls only for the floor being shown: the rest
+ * are recorded in the save format and rebuilt when switched to. Owlbear
+ * shows hidden items to the GM at reduced opacity, so a floor whose
+ * walls merely existed stayed on screen. */
+check("only the shown floor's walls exist, plus every floor's lights",
+      imported.length === 7, `created ${imported.length} (expected 3 + 4)`);
+// The shown floor: 2 wall polylines, 1 furniture occluder, 1 door.
 check("the four kinds are kept distinguishable",
-      ofKind("wall").length === 6 && ofKind("object").length === 3
-      && ofKind("door").length === 3 && ofKind("light").length === 3,
+      ofKind("wall").length === 2 && ofKind("object").length === 1
+      && ofKind("door").length === 1 && ofKind("light").length === 3,
       imported.map((w) => w.metadata[WALL_KEY].kind).join(","));
 
 /* The host rejects WALL and LIGHT items outright, whatever the SDK's
@@ -526,19 +531,18 @@ check("walls are Smoke vision lines by default",
 /* Only the floor being shown sits on the layer Smoke draws from. Taking
  * its metadata away stopped the door markers but not the white wall
  * lines, so its wall drawing evidently keys off the layer. */
-check("only the floor being shown is on the layer Smoke draws from",
-      ofKind("wall").every((w) =>
-        w.layer === (w.metadata[WALL_KEY].layer === 2 ? "POINTER" : "DRAWING")),
+check("every wall in the scene belongs to the floor being shown",
+      ofKind("wall").every((w) => w.metadata[WALL_KEY].layer === 2
+                                  && w.layer === "POINTER"),
       ofKind("wall").map((w) => `${w.metadata[WALL_KEY].layer}:${w.layer}`).join(","));
 /* Whether Smoke can currently SEE a wall depends on which floor is being
  * shown -- the others are taken out of it entirely -- so the flags are
  * checked on the floor on top. */
 check("and the floor on top is handed to Smoke with all its flags",
-      ofKind("wall").filter((w) => w.metadata[WALL_KEY].layer === 2)
-        .every((w) => w.metadata[`${SMOKE}/isVisionLine`] === true
+      ofKind("wall").every((w) => w.metadata[`${SMOKE}/isVisionLine`] === true
           && typeof w.metadata[`${SMOKE}/blocking`] === "boolean"
           && w.metadata[`${SMOKE}/doubleSided`] === true),
-      JSON.stringify(ofKind("wall").find((w) => w.metadata[WALL_KEY].layer === 2)));
+      JSON.stringify(ofKind("wall")[0]));
 /* `blocks` is the wall's intent; the live `blocking` flag follows
  * whichever floor is currently being shown, so only the intent is fixed
  * at import time. */
@@ -550,22 +554,19 @@ check("and they are invisible and locked, as Smoke's own lines are",
 check("their segments are straight, not smoothed",
       ofKind("wall").every((w) => w.tension === 0 && w.closed === false));
 check("doors on the floor being shown are flagged as doors",
-      ofKind("door").filter((d) => d.metadata[WALL_KEY].layer === 2)
-        .every((d) => d.type === "CURVE" && d.metadata[`${SMOKE}/isDoor`] === true),
-      JSON.stringify(ofKind("door").find((d) => d.metadata[WALL_KEY].layer === 2)));
+      ofKind("door").every((d) => d.type === "CURVE"
+                                  && d.metadata[`${SMOKE}/isDoor`] === true),
+      JSON.stringify(ofKind("door")[0]));
 /* Universal VTT has no window type; Dungeon Alchemist's `closed`
  * separates them, which was settled by marking every portal on the
  * rendered image and looking. The fixture's portal is closed, so it is
  * a door -- the window path is covered in the unit tests. */
 check("a door gets the door flag and not the window one",
-      ofKind("door").filter((d) => d.metadata[WALL_KEY].layer === 2)
-        .every((d) => !(`${SMOKE}/isWindow` in d.metadata)),
+      ofKind("door").every((d) => !(`${SMOKE}/isWindow` in d.metadata)),
       "a door must not arrive flagged as a window");
-
-check("and doors on the floors below are not given to Smoke at all",
-      ofKind("door").filter((d) => d.metadata[WALL_KEY].layer !== 2)
-        .every((d) => !(`${SMOKE}/isDoor` in d.metadata)),
-      "a door marker from another floor must not be drawn");
+check("and no other floor has a door in the scene at all",
+      ofKind("door").every((d) => d.metadata[WALL_KEY].layer === 2),
+      "a door marker from another floor must not exist");
 check("a closed door is imported meaning to block",
       ofKind("door").every((d) => d.metadata[WALL_KEY].blocks === true),
       ofKind("door").map((d) => d.metadata[WALL_KEY].blocks).join(","));
@@ -596,8 +597,7 @@ check("and the lights still travel with the map",
  * (2,1), dpi 150, map corner at (1000,500) -> 1000 + 5*150 = 1750,
  * 500 + 1*150 = 650. This is the number that silently goes wrong if
  * map_origin is not subtracted. */
-const firstWall = ofKind("wall").find((w) =>
-  w.metadata[WALL_KEY].layer === 0 && w.points);
+const firstWall = ofKind("wall").find((w) => w.points);
 /* A curve renders at position + point, and these are anchored at their
  * first point -- Smoke's own are, and ours sitting at (0,0) with
  * absolute coordinates was the one structural difference left between
@@ -617,10 +617,9 @@ check("the layers are named after their floors",
       after.layers[0].label === "Ground floor" && after.layers[1].label === "Floor 1");
 check("the ground floor does not hide anything, the storeys above do",
       after.layers[0].hidesBelow === false && after.layers[1].hidesBelow === true);
-check("each layer remembers the items that were made for it",
-      after.layers[0].wallItemIds.length === 5
-      && after.layers[1].wallItemIds.length === 5,
-      after.layers.map((l) => l.wallItemIds.length).join(","));
+check("every layer remembers its geometry, so it can be rebuilt",
+      after.layers.slice(0, 3).every((l) => l.geometry.length === 4),
+      after.layers.map((l) => l.geometry.length).join(","));
 check("and the name its artwork will be given",
       after.layers[1].artworkName === "Tavern - Floor 1",
       after.layers.map((l) => l.artworkName).join(" | "));
@@ -656,7 +655,6 @@ for (const [reason, expect] of [
   [{ error: "permission denied" }, /permission denied/],
   [new Error("boom"), /boom/],
 ]) {
-  mock.failNextAddItems(reason);
   const input3 = await waitFor("the file picker",
     () => document.querySelector("#importBody input[type=file]"));
   const dt3 = new DataTransfer();
@@ -665,7 +663,16 @@ for (const [reason, expect] of [
   input3.dispatchEvent(new Event("change"));
   const b3 = await waitFor("the import button",
     () => { const b = importButton(); return b && !b.disabled ? b : null; });
+  // Armed immediately before the click: anything else touching the scene
+  // in between would otherwise swallow the one-shot rejection.
+  setStatusForTest();
+  // The import's own write is the one carrying the lights; the wall
+  // rebuild carries curves.
+  mock.failNextAddItems(reason, (items) => items.some((i) => i.type === "SHAPE"));
   b3.click();
+  /* Either the import's own write or the wall rebuild may be the one the
+   * host rejects -- both are the same reporting path, and which gets
+   * there first is not the point. */
   await waitFor("the failure to be reported",
     () => /Import failed/.test($("#status").textContent));
   const msg = $("#status").textContent;
@@ -782,40 +789,42 @@ mock.setSelection([]);
  * which the visibility rule deliberately leaves alone, and they cannot
  * be switched with `visible` because Smoke makes its own invisible. */
 const SEEN = "com.battle-system.smoke/isVisionLine";
-const BLOCKING = "com.battle-system.smoke/blocking";
 const wallsOf = (slot) => [...mock.store.items.values()].filter((i) =>
   i.metadata[WALL_KEY] && i.metadata[WALL_KEY].layer === slot
   && i.metadata[WALL_KEY].kind !== "light");
-const seenBySmoke = (slot) => wallsOf(slot).filter((w) => w.metadata[SEEN] === true);
 
 await saveCfg((c) => {
   [0, 2.5, 5].forEach((h, i) => { c.layers[i].heightCells = h; c.layers[i].enabled = true; });
 });
-await waitFor("the lower floors to be taken out of Smoke",
-  () => wallsOf(0).length && seenBySmoke(0).length === 0);
-/* Switching `blocking` off was not enough: Smoke draws a marker for
- * every door it knows about whatever that flag says, so every floor's
- * doors were drawn over each other. A floor not being shown has to be
- * invisible to it. */
-check("a floor that is not being shown is invisible to Smoke",
-      seenBySmoke(0).length === 0 && seenBySmoke(1).length === 0,
-      `${seenBySmoke(0).length} + ${seenBySmoke(1).length} still visible to it`);
-check("its keys are removed, not just switched off",
-      wallsOf(0).every((w) => !(BLOCKING in w.metadata)),
-      JSON.stringify(wallsOf(0)[0] && wallsOf(0)[0].metadata));
-check("and our own stamp stays, carrying what to put back",
-      wallsOf(0).every((w) => typeof w.metadata[WALL_KEY].blocks === "boolean"));
+await waitFor("the top floor to hold the only walls",
+  () => wallsOf(2).length > 0 && wallsOf(0).length === 0 && wallsOf(1).length === 0);
+/* Hiding them was not enough, and neither was stripping Smoke's
+ * metadata: Owlbear shows hidden items to the GM at reduced opacity, so
+ * every floor's wall lines stayed on screen whatever we did -- faintly,
+ * and in the wrong colour, because Smoke only draws the ones it knows
+ * about. They have to not exist. */
+check("a floor that is not being shown has no walls in the scene at all",
+      wallsOf(0).length === 0 && wallsOf(1).length === 0,
+      `${wallsOf(0).length} + ${wallsOf(1).length} still there`);
+check("and the floor being shown has its own, handed to Smoke",
+      wallsOf(2).length > 0 && wallsOf(2).every((w) => w.metadata[SEEN] === true),
+      `${wallsOf(2).length} walls`);
 
 // Switch the top two floors off: the ground floor becomes the one shown.
 await saveCfg((c) => { c.layers[1].enabled = false; c.layers[2].enabled = false; });
-await waitFor("the ground floor to be given back to Smoke",
-  () => seenBySmoke(0).length > 0);
-check("the floor you are looking at is the one Smoke gets",
-      seenBySmoke(0).length === wallsOf(0).length && seenBySmoke(1).length === 0,
-      `${seenBySmoke(0).length}/${wallsOf(0).length} restored`);
+await waitFor("the ground floor's walls to be rebuilt",
+  () => wallsOf(0).length > 0);
+check("switching floors rebuilds the new one's walls from the saved geometry",
+      wallsOf(0).length === 4 && wallsOf(2).length === 0,
+      `ground ${wallsOf(0).length}, top ${wallsOf(2).length}`);
+check("rebuilt walls carry Smoke's flags, and doors stay doors",
+      wallsOf(0).every((w) => w.metadata[SEEN] === true)
+      && wallsOf(0).some((w) => w.metadata[WALL_KEY].kind === "door"),
+      wallsOf(0).map((w) => w.metadata[WALL_KEY].kind).join(","));
 check("and a door imported open comes back open, not as a wall",
       wallsOf(0).filter((w) => w.metadata[WALL_KEY].kind === "door")
-        .every((w) => w.metadata[BLOCKING] === w.metadata[WALL_KEY].blocks),
+        .every((w) => w.metadata["com.battle-system.smoke/blocking"]
+                      === w.metadata[WALL_KEY].blocks),
       "an open door must not come back blocking");
 await saveCfg((c) => { c.layers[1].enabled = true; c.layers[2].enabled = true; });
 await tick();

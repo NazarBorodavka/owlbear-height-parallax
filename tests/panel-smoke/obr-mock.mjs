@@ -17,6 +17,7 @@ export const spy = {
   contextMenus: [],
   uploads: [],
   pickerCalls: [],
+  addCalls: 0,
 };
 
 const store = { metadata: {}, items: new Map(), selection: [], ready: true,
@@ -46,7 +47,13 @@ export const mock = {
     for (const cb of listeners.party) cb(partyPayload());
   },
   setViewport(v) { Object.assign(store.viewport, v); },
-  failNextAddItems(reason) { store.failAddItems = { reason }; },
+  /* `when` narrows which batch is rejected. Several things add items in
+   * response to the same event -- an import's own write and the rebuild
+   * of the shown floor's walls -- and a one-shot that fires on whichever
+   * arrives first tests whichever arrived first. */
+  failNextAddItems(reason, when = () => true) {
+    store.failAddItems = { reason, when };
+  },
   queuePickedImages(images) { store.pickerReturns = images; },
   /* A second listener on scene metadata stands in for the same scene open
    * in another tab: the SDK broadcasts metadata changes to every client,
@@ -180,6 +187,7 @@ const OBR = {
     },
     items: {
       async addItems(items) {
+        spy.addCalls++;
         /* The host's own type check, reproduced: these are the types it
          * accepts, and the real one rejected an item of type WALL with a
          * ValidationError naming every alternative it was not. */
@@ -197,7 +205,7 @@ const OBR = {
         // Boxed, because `undefined` is itself one of the rejection
         // values worth reproducing -- it is the one that produced the
         // original "Import failed: undefined".
-        if (store.failAddItems) {
+        if (store.failAddItems && store.failAddItems.when(items)) {
           const { reason } = store.failAddItems;
           store.failAddItems = null;
           throw reason;

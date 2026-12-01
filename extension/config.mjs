@@ -124,6 +124,14 @@ export function defaultLayer(i) {
     hidesBelow: true,           // HANDOFF 6.3
     blocksVisionBelow: true,    // HANDOFF 6.7
     wallItemIds: [],
+    /* The geometry of this floor's walls, doors and windows, so they can
+     * be DELETED when the floor is not being shown and rebuilt when it
+     * is. Hiding them is not enough: Owlbear shows hidden items to the
+     * GM at reduced opacity, so every floor's walls stayed on screen --
+     * faintly, and in the wrong colour, because Smoke only draws the
+     * ones it knows about. Compact on purpose: [kind, blocks, x0,y0,
+     * x1,y1, ...]. A real floor is a dozen two-point segments. */
+    geometry: [],
     label: `Layer ${i + 1}`,
     tint: DEFAULT_TINTS[i % DEFAULT_TINTS.length],
     opacity: 0,
@@ -220,7 +228,8 @@ function normaliseLayer(raw, i) {
   const d = defaultLayer(i);
   if (!raw || typeof raw !== "object") return d;
   const { enabled, heightCells, hidesBelow, blocksVisionBelow,
-          wallItemIds, label, tint, opacity, artworkName, ...rest } = raw;
+          wallItemIds, geometry, label, tint, opacity, artworkName,
+          ...rest } = raw;
   const op = num(opacity);
   return {
     ...rest,                                   // forward compatibility
@@ -230,6 +239,11 @@ function normaliseLayer(raw, i) {
     blocksVisionBelow: bool(blocksVisionBelow, d.blocksVisionBelow),
     wallItemIds: Array.isArray(wallItemIds)
       ? wallItemIds.filter((id) => typeof id === "string") : [],
+    geometry: Array.isArray(geometry)
+      ? geometry.filter((g) => g && typeof g.kind === "string"
+          && Array.isArray(g.p) && g.p.length >= 4
+          && g.p.every((n) => Number.isFinite(n)))
+      : [],
     label: typeof label === "string" && label.trim() ? label : d.label,
     tint: typeof tint === "string" && HEX.test(tint) ? tint : d.tint,
     opacity: op === null ? d.opacity : Math.min(1, Math.max(0, op)),

@@ -116,58 +116,45 @@ export function activeFloorSlot(layers) {
   return best;
 }
 
-/* Which floors' walls Smoke should be able to see AT ALL.
+/* Which floors' walls should EXIST.
  *
- * Toggling `blocking` was not enough. Smoke draws a marker for every
- * door it knows about and a line for every vision line, whatever that
- * flag says -- so with three floors imported you get every floor's doors
- * and walls drawn over each other at once, which is what the GM was
- * looking at. Blocking controls passage, not whether Smoke considers the
- * thing to exist.
+ * Hiding them was not enough and neither was stripping Smoke's metadata.
+ * Owlbear shows hidden items to the GM at reduced opacity, so every
+ * floor's wall lines stayed on screen whatever the metadata said --
+ * faintly, and in a different colour from Smoke's own, because Smoke
+ * draws the ones it knows about and the rest were just ghosted curves.
+ * The door markers DID follow the metadata, which is why doors looked
+ * fixed and walls did not.
  *
- * So an inactive floor's walls have Smoke's keys REMOVED entirely. Smoke
- * then has nothing there: no marker, no line, no sight blocking. Our own
- * stamp stays on the item, carrying the intent, so turning the floor
- * back on restores exactly what was taken away.
- *
- * `blocks` is the wall's intent -- true for a wall, false for a door
- * imported open -- as opposed to whether it is live now. An import
- * written before that field existed has no intent recorded, so the first
- * pass takes the wall's current state as its intent and writes it down;
- * that is correct precisely because nothing has toggled it yet.
- */
-/* Smoke's own vision lines live on the POINTER layer, and taking its
- * metadata off an item was not enough to stop it drawing one: the DOOR
- * markers went away, the white wall lines did not. The remaining
- * explanation that fits is that its wall drawing keys off the layer an
- * item sits on rather than off the metadata, so an inactive floor is
- * moved off POINTER as well. Both are our own items, and both are put
- * back exactly when the floor comes up again.
+ * So a floor that is not being shown has its walls deleted outright, and
+ * they are rebuilt from the geometry kept in the save format when it
+ * comes back. Nothing to cache, nothing to ghost.
  */
 export const ACTIVE_LAYER = "POINTER";
-export const PARKED_LAYER = "DRAWING";
 
-export function planWallActivation(cfg, items, { wallKey, keys }) {
+/* What to delete and what to build, to leave exactly the shown floor's
+ * walls in the scene. */
+export function planWallPresence(cfg, items, { wallKey }) {
   const active = activeFloorSlot(cfg.layers);
-  const updates = [];
+  const remove = [];
+  let present = 0;
   for (const it of items) {
     const stamp = it.metadata && it.metadata[wallKey];
-    if (!stamp || stamp.kind === "light") continue;   // lights follow the
-    const md = it.metadata;                            // ordinary rule
-    const known = md[keys.visionLine] === true;
-    const want = stamp.layer === active;
-    const intent = typeof stamp.blocks === "boolean"
-      ? stamp.blocks
-      : (typeof md[keys.blocking] === "boolean" ? md[keys.blocking] : true);
-    const needsIntent = typeof stamp.blocks !== "boolean";
-    const blockingWrong = want && md[keys.blocking] !== intent;
-    const layerWrong = it.layer !== (want ? ACTIVE_LAYER : PARKED_LAYER);
-    if (known === want && !needsIntent && !blockingWrong && !layerWrong) continue;
-    updates.push({
-      id: it.id, active: want, intent,
-      isDoor: stamp.kind === "door", isWindow: stamp.kind === "window",
-      layer: want ? ACTIVE_LAYER : PARKED_LAYER,
-    });
+    if (!stamp || stamp.kind === "light") continue;
+    if (stamp.layer === active) present++;
+    else remove.push(it.id);
   }
-  return updates;
+  const layer = active === null ? null : cfg.layers[active];
+  const geometry = layer && Array.isArray(layer.geometry) ? layer.geometry : [];
+  // Only build when the floor has none: rebuilding on every pass would
+  // delete and recreate the same walls forever.
+  const build = present === 0 ? geometry : [];
+  return { remove, build, slot: active };
 }
+
+/* [x0,y0,x1,y1,...] back to points. */
+export const geometryPoints = (g) => {
+  const out = [];
+  for (let i = 0; i + 1 < g.p.length; i += 2) out.push({ x: g.p[i], y: g.p[i + 1] });
+  return out;
+};

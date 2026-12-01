@@ -579,6 +579,25 @@ the user rather than quietly scoping it down:
   separately in this extension's own stamp, so toggling is reversible and
   an open door never becomes a wall.
 
+  **Owlbear shows hidden items to the GM at reduced opacity.** This is
+  the thing that made three rounds of fog debugging confusing, and it is
+  worth stating plainly because it defeats every obvious approach: an
+  item with `visible: false` is gone for players and GHOSTED for the GM.
+  So a floor's walls could be stripped of Smoke's metadata, moved off its
+  layer, and still sit on the GM's screen -- faintly, and in a different
+  colour from Smoke's own, since Smoke draws what it knows and the rest
+  render as plain curves. The same applies to floor artwork: a hidden
+  floor is still faintly visible to the GM, which reads as the top floor
+  being semi-transparent.
+
+  Where it matters, the answer is for the item not to exist: each floor's
+  wall geometry is kept in the save format (`layers[].geometry`) and the
+  items are created only for the floor being shown. Floor artwork is not
+  handled this way -- recreating an uploaded image is far more expensive
+  than recreating a dozen line segments -- so hidden floors still ghost
+  for the GM. On a player's screen, and therefore on the projector, they
+  are simply absent.
+
   **Windows (2026-12-01).** Smoke's window is the same CURVE with one
   more flag:
 

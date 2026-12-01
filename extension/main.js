@@ -45,8 +45,8 @@ import {
 } from "./uvtt.mjs";
 import {
   SMOKE_ELEVATION_KEY, SMOKE_BACKUP_KEY, regionsForLayers, readRegions,
-  mergeRegions, depthForSlot, activeFloorSlot, planWallActivation,
-  ACTIVE_LAYER,
+  mergeRegions, depthForSlot, activeFloorSlot, planWallPresence,
+  geometryPoints, ACTIVE_LAYER,
 } from "./smoke.mjs";
 import { PARALLAX_BASE_KEY, planParallax } from "./parallax.mjs";
 
@@ -264,50 +264,25 @@ async function syncVisibility() {
 let applyingWalls = false;
 
 async function syncWallActivation() {
-  // Its own guard, not the visibility one: the two run from the same
-  // events, and sharing a flag meant whichever started second did
-  // nothing and had to wait for another event to come round.
   if (!mayWriteVisibility() || applyingWalls) return;
-  const updates = planWallActivation(cfg, allItems, {
-    wallKey: WALL_KEY, keys: SMOKE_KEYS,
-  });
-  if (!updates.length) return;
-  const want = new Map(updates.map((u) => [u.id, u]));
+  const { remove, build, slot } = planWallPresence(cfg, allItems,
+                                                   { wallKey: WALL_KEY });
+  if (!remove.length && !build.length) return;
   applyingWalls = true;
   try {
-    await OBR.scene.items.updateItems([...want.keys()], (items) => {
-      for (const it of items) {
-        const u = want.get(it.id);
-        // Write the intent down the first time, so what is removed below
-        // can be put back exactly.
-        const stamp = it.metadata[WALL_KEY];
-        if (stamp && typeof stamp.blocks !== "boolean") {
-          it.metadata[WALL_KEY] = { ...stamp, blocks: u.intent };
-        }
-        // Off the layer Smoke draws from, as well as out of its
-        // metadata: the door markers went when the keys did, the white
-        // wall lines did not.
-        it.layer = u.layer;
-        if (u.active) {
-          it.metadata[SMOKE_KEYS.visionLine] = true;
-          it.metadata[SMOKE_KEYS.blocking] = u.intent;
-          it.metadata[SMOKE_KEYS.doubleSided] = true;
-          if (u.isDoor) it.metadata[SMOKE_KEYS.isDoor] = true;
-          if (u.isWindow) it.metadata[SMOKE_KEYS.isWindow] = true;
-        } else {
-          /* Removed, not switched off. Smoke draws a marker for every
-           * door it knows about whatever `blocking` says, so a floor
-           * that is not being shown has to be invisible to it entirely. */
-          delete it.metadata[SMOKE_KEYS.visionLine];
-          delete it.metadata[SMOKE_KEYS.blocking];
-          delete it.metadata[SMOKE_KEYS.doubleSided];
-          delete it.metadata[SMOKE_KEYS.isDoor];
-          delete it.metadata[SMOKE_KEYS.isWindow];
-        }
-      }
-    });
+    if (remove.length) {
+      await OBR.scene.items.deleteItems(remove);
+    }
+    if (build.length) {
+      const f = cfg.layers[slot];
+      await OBR.scene.items.addItems(build.map((g) =>
+        smokeVisionLine(geometryPoints(g), g.kind, g.blocks !== false, {
+          layer: slot, source: f.label, kind: g.kind,
+        })));
+    }
   } catch (e) {
-    setStatus(`Could not update which walls block: ${describeError(e)}`, "bad");
+    setStatus(`Could not update which walls exist: ${describeError(e)}`, "bad");
+    recordError(e && e.cause !== undefined ? e.cause : e);
   } finally {
     applyingWalls = false;
   }
@@ -972,6 +947,37 @@ async function rebuildPlan() {
   renderImport();
 }
 
+/* The one place a Smoke vision line is built, used both by an import and
+ * by rebuilding a floor that has come back into view.
+ *
+ * Anchored at its first point, with the rest relative, and not attached
+ * to anything: both are what Smoke's own lines look like, and ours
+ * differing was the likeliest reason its tools would not bite on them.
+ */
+function smokeVisionLine(points, kind, blocking, stamp) {
+  const [first] = points;
+  return buildCurve()
+    .points(points.map((p) => ({ x: p.x - first.x, y: p.y - first.y })))
+    .position({ x: first.x, y: first.y })
+    .tension(0)
+    .closed(false)
+    .visible(false)
+    .locked(true)
+    .layer(ACTIVE_LAYER)
+    .name(kind === "door" ? "Vision Line (Door)"
+          : kind === "window" ? "Vision Line (Window)"
+          : "Vision Line (Line)")
+    .metadata({
+      [WALL_KEY]: { ...stamp, blocks: blocking },
+      [SMOKE_KEYS.visionLine]: true,
+      [SMOKE_KEYS.blocking]: blocking,
+      [SMOKE_KEYS.doubleSided]: true,
+      ...(kind === "door" ? { [SMOKE_KEYS.isDoor]: true } : {}),
+      ...(kind === "window" ? { [SMOKE_KEYS.isWindow]: true } : {}),
+    })
+    .build();
+}
+
 /* ------------------------------------------------------------------ */
 /* Parallax                                                            */
 /* ------------------------------------------------------------------ */
@@ -1138,7 +1144,7 @@ async function writeSmokeElevation() {
       + `same shape.`);
   } catch (e) {
     setStatus(`Could not write Smoke's elevation regions - ${describeError(e)}`, "bad");
-    recordError(e.cause !== undefined ? e.cause : e);
+    recordError(e && e.cause !== undefined ? e.cause : e);
   }
 }
 
@@ -1159,7 +1165,7 @@ async function restoreSmokeElevation() {
       + `(${backup.length} region(s)).`);
   } catch (e) {
     setStatus(`Could not restore - ${describeError(e)}`, "bad");
-    recordError(e.cause !== undefined ? e.cause : e);
+    recordError(e && e.cause !== undefined ? e.cause : e);
   }
 }
 
@@ -1257,7 +1263,7 @@ async function uploadArtwork() {
   } catch (e) {
     setStatus(`Could not reach your image library - ${describeError(e)}. Use `
       + `"Download images" instead and drag them in.`, "bad");
-    recordError(e.cause !== undefined ? e.cause : e);
+    recordError(e && e.cause !== undefined ? e.cause : e);
   }
 }
 
@@ -1271,7 +1277,7 @@ async function placeArtworkFromLibrary() {
     picked = await OBR.assets.downloadImages(true, undefined, "MAP") || [];
   } catch (e) {
     setStatus(`The picker could not be opened - ${describeError(e)}`, "bad");
-    recordError(e.cause !== undefined ? e.cause : e);
+    recordError(e && e.cause !== undefined ? e.cause : e);
     return;
   }
   if (!picked.length) {
@@ -1340,7 +1346,7 @@ async function placePickedArtwork(picked) {
       OBR.scene.items.addItems(items));
   } catch (e) {
     setStatus(`Could not place the artwork - ${describeError(e)}`, "bad");
-    recordError(e.cause !== undefined ? e.cause : e);
+    recordError(e && e.cause !== undefined ? e.cause : e);
     return;
   }
 
@@ -1415,6 +1421,7 @@ async function runImport() {
     }
 
     const toAdd = [];
+    const geometryBySlot = new Map();
     const stroke = Math.max(2, target.dpi / 30);
     const wantSmoke = cfg.fogSystem === "smoke" || cfg.fogSystem === "both";
     const wantFog = cfg.fogSystem === "fog" || cfg.fogSystem === "both";
@@ -1442,50 +1449,16 @@ async function runImport() {
        * difference left between them, which is the likeliest reason its
        * window tool would not bite on them. Travelling with the map is
        * worth less than Smoke's own tools working on what we create. */
-      /* Anchored at its first point, with the rest relative to it.
-       *
-       * The metadata of an imported wall and one Smoke drew by hand are
-       * now identical, and Smoke still treats them differently -- its
-       * window tool will not bite on ours and it draws them in another
-       * colour. So the difference is in a field metadata does not cover,
-       * and the one structurally odd thing left was this: ours carried
-       * absolute scene coordinates with position pinned at (0, 0), so
-       * every wall on the map claimed to BE at the origin. Anything of
-       * Smoke's that indexes or hit-tests by an item's position would
-       * find nothing where the wall appears to be.
-       *
-       * It renders in exactly the same place either way -- a point is
-       * drawn at position + point -- so this costs nothing if the guess
-       * is wrong.
-       *
-       * Not attached to the map, either: Smoke's own carry no
-       * attachedTo, and that was the other structural difference.
-       */
-      const smokeLine = (points, kind, blocking) => {
-        const [first] = points;
-        return buildCurve()
-          .points(points.map((p) => ({ x: p.x - first.x, y: p.y - first.y })))
-          .position({ x: first.x, y: first.y })
-          .tension(0)
-          .closed(false)
-          .visible(false)
-          .locked(true)
-          .layer("POINTER")
-          .name(kind === "door" ? "Vision Line (Door)"
-                : kind === "window" ? "Vision Line (Window)"
-                : "Vision Line (Line)")
-          .metadata({
-            // `blocks` is the wall's INTENT -- a wall blocks, a door
-            // imported open does not -- kept separately from whether it
-            // is live right now, which follows the floor being shown.
-            ...stamp(kind, { blocks: blocking }),
-            [SMOKE_KEYS.visionLine]: true,
-            [SMOKE_KEYS.blocking]: blocking,
-            [SMOKE_KEYS.doubleSided]: true,
-            ...(kind === "door" ? { [SMOKE_KEYS.isDoor]: true } : {}),
-            ...(kind === "window" ? { [SMOKE_KEYS.isWindow]: true } : {}),
-          })
-          .build();
+      /* Walls are RECORDED, not created, for every floor but the one
+       * that will be shown. Owlbear shows hidden items to the GM at
+       * reduced opacity, so a floor whose walls merely existed stayed on
+       * screen; they are rebuilt from this geometry when the floor comes
+       * back. See planWallPresence. */
+      const geometry = [];
+      const record = (points, kind, blocking) => {
+        const flat = [];
+        for (const pt of points) flat.push(pt.x, pt.y);
+        geometry.push({ kind, blocks: blocking, p: flat });
       };
 
       /* Dynamic Fog: a path on the fog layer is a wall, full stop. */
@@ -1510,7 +1483,7 @@ async function runImport() {
       // they differ for the parallax silhouette later.
       const addWalls = (lines, kind) => {
         for (const points of lines) {
-          if (wantSmoke) toAdd.push(smokeLine(points, kind, true));
+          if (wantSmoke) record(points, kind, true);
           if (wantFog) toAdd.push(fogWall(points, kind));
         }
       };
@@ -1536,8 +1509,7 @@ async function runImport() {
          * what sight does with one. A door arrives in the state it was
          * exported in. */
         if (wantSmoke) {
-          toAdd.push(smokeLine(d.points, d.kind,
-                               d.kind === "window" ? true : d.blocking));
+          record(d.points, d.kind, d.kind === "window" ? true : d.blocking);
         }
         if (wantFog) {
           toAdd.push(attach(buildLine()
@@ -1559,6 +1531,8 @@ async function runImport() {
             .build());
         }
       }
+
+      geometryBySlot.set(slot, geometry);
 
       if (importLights) {
         const size = Math.max(16, target.dpi * 0.4);
@@ -1629,14 +1603,20 @@ async function runImport() {
           hidesBelow: f.heightCells > 0,
           enabled: true,
           wallItemIds: byLayer.get(slot) || [],
+          geometry: geometryBySlot.get(slot) || [],
         };
       });
     }));
-    const count = (k) => toAdd.filter((i) => i.metadata[WALL_KEY].kind === k).length;
+    const geo = [...geometryBySlot.values()].flat();
+    const geoCount = (k) => geo.filter((g) => g.kind === k).length;
+    const lights = toAdd.filter((i) => i.metadata[WALL_KEY].kind === "light").length;
     setStatus(`Imported ${floors.length} floor(s): `
-      + `${count("wall") + count("object")} wall(s), ${count("door")} door(s)`
-      + `${count("window") ? `, ${count("window")} window(s)` : ""}`
-      + `${importLights ? `, ${count("light")} light(s)` : ""}.`);
+      + `${geoCount("wall") + geoCount("object")} wall(s), `
+      + `${geoCount("door")} door(s)`
+      + `${geoCount("window") ? `, ${geoCount("window")} window(s)` : ""}`
+      + `${importLights ? `, ${lights} light(s)` : ""}. `
+      + `Only the floor on top has its walls in the scene; the rest are `
+      + `rebuilt when you switch to them.`);
     // Keep the parsed floors: their artwork is the only copy there is,
     // and extracting it is the next step.
     importedFloors = floors;
@@ -1647,7 +1627,7 @@ async function runImport() {
   } catch (e) {
     console.error("Height Layers: import failed", e);
     setStatus(`Import failed - ${describeError(e)}`, "bad");
-    recordError(e.cause !== undefined ? e.cause : e);
+    recordError(e && e.cause !== undefined ? e.cause : e);
   }
 }
 
