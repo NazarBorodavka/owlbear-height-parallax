@@ -319,36 +319,33 @@ selection** pane. A vision line is an invisible, locked `CURVE` on the
 `POINTER` layer carrying `com.battle-system.smoke/*` flags, with
 `blocking` deciding passage — so an open door imports open.
 
-**Only the floor you are looking at blocks sight.** An import creates
-every floor's walls, and the extension switches them with the layer
-strip: the tallest layer that is switched on is the floor being shown,
-and its walls are the ones that block. A door imported open stays open.
+**Only the floor you are looking at is given to Smoke at all.** The
+tallest layer switched on is the floor being shown; every other floor's
+walls and doors have Smoke's keys stripped *and* are moved off the
+`POINTER` layer its vision lines live on. Smoke then has nothing there:
+no door markers, no white wall lines, no sight blocking. Turn that floor
+back on and they are restored exactly, with the blocking they were
+imported with — a door imported open comes back open.
 
-Two things to know when using Smoke:
+Both halves were needed. Removing the keys stopped the door markers and
+not the wall lines, so Smoke's wall drawing evidently keys off the layer
+an item sits on rather than off its metadata.
+
+Also worth knowing:
 
 * Imported walls are **invisible and locked**, exactly like the ones
   Smoke makes, so you will only see them with Smoke's own tools selected.
-* **Smoke's elevation layers are its own** and nothing here sets them.
-  Its toolbar numbers them 1–5, the same count as this extension's slots,
-  so keep the numbering parallel and toggle both.
-
-**Smoke's five elevation layers can be driven from the five slots.**
-Press **Map layers to Smoke's elevations** in the import section: it adds
-one elevation region per configured layer, at the matching depth (slot 1
-→ depth 1, and so on), covering the map.
-
-Two caveats worth reading before you press it:
-
-* This is the only place the extension writes a key belonging to another
-  extension. It is built not to hurt: regions you drew in Smoke are kept,
-  the previous value is copied into this extension's own namespace first,
-  pressing it twice adds nothing, and **Undo** restores exactly what was
-  there.
-* Smoke's elevation is **spatial** — its vision lines carry no elevation
-  of their own, so a floor's walls cannot be tagged with a floor. The
-  regions added therefore all cover the whole map at different depths,
-  because that is what a stack of storeys is. Reshape them in Smoke's own
-  elevation editor if your floors are not the same shape.
+* **Writing Smoke's own elevation regions is no longer offered.** It
+  broke Smoke's line of sight in testing. If a scene still carries
+  regions from when it was, the import section offers **Undo the
+  elevation regions this added**, which restores exactly what was there.
+  Removing inactive floors reaches the same end without touching any of
+  Smoke's data.
+* **If a floor still looks like it is showing through another**, open
+  **Layer settings**: each configured layer reports whether its artwork
+  is bound and whether it is *showing* or *hidden*. "I can see the other
+  floors" and "this floor's picture is the only one showing" look
+  identical from outside, and that line says which it is.
 
 If anything stops working after a Smoke update — or to teach this
 extension a format it does not know yet — the **Inspect selection**

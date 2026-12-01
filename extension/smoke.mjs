@@ -136,6 +136,17 @@ export function activeFloorSlot(layers) {
  * pass takes the wall's current state as its intent and writes it down;
  * that is correct precisely because nothing has toggled it yet.
  */
+/* Smoke's own vision lines live on the POINTER layer, and taking its
+ * metadata off an item was not enough to stop it drawing one: the DOOR
+ * markers went away, the white wall lines did not. The remaining
+ * explanation that fits is that its wall drawing keys off the layer an
+ * item sits on rather than off the metadata, so an inactive floor is
+ * moved off POINTER as well. Both are our own items, and both are put
+ * back exactly when the floor comes up again.
+ */
+export const ACTIVE_LAYER = "POINTER";
+export const PARKED_LAYER = "DRAWING";
+
 export function planWallActivation(cfg, items, { wallKey, keys }) {
   const active = activeFloorSlot(cfg.layers);
   const updates = [];
@@ -150,8 +161,12 @@ export function planWallActivation(cfg, items, { wallKey, keys }) {
       : (typeof md[keys.blocking] === "boolean" ? md[keys.blocking] : true);
     const needsIntent = typeof stamp.blocks !== "boolean";
     const blockingWrong = want && md[keys.blocking] !== intent;
-    if (known === want && !needsIntent && !blockingWrong) continue;
-    updates.push({ id: it.id, active: want, intent, isDoor: stamp.kind === "door" });
+    const layerWrong = it.layer !== (want ? ACTIVE_LAYER : PARKED_LAYER);
+    if (known === want && !needsIntent && !blockingWrong && !layerWrong) continue;
+    updates.push({
+      id: it.id, active: want, intent, isDoor: stamp.kind === "door",
+      layer: want ? ACTIVE_LAYER : PARKED_LAYER,
+    });
   }
   return updates;
 }

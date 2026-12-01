@@ -283,6 +283,10 @@ async function syncWallActivation() {
         if (stamp && typeof stamp.blocks !== "boolean") {
           it.metadata[WALL_KEY] = { ...stamp, blocks: u.intent };
         }
+        // Off the layer Smoke draws from, as well as out of its
+        // metadata: the door markers went when the keys did, the white
+        // wall lines did not.
+        it.layer = u.layer;
         if (u.active) {
           it.metadata[SMOKE_KEYS.visionLine] = true;
           it.metadata[SMOKE_KEYS.blocking] = u.intent;
@@ -1680,6 +1684,28 @@ function renderLayers() {
     );
 
     d.append(r1, r2, r3);
+
+    /* What this layer's artwork is actually doing right now.
+     *
+     * "I can still see the other floors" and "this floor's picture is
+     * the only one showing" look the same from outside, and the
+     * difference decides whether the problem is in this extension or in
+     * the images. This says which. */
+    if (isConfigured(l)) {
+      const mine = allItems.filter((it) => itemLayerMember(it) === i);
+      const shown = mine.filter((it) => it.visible);
+      const art = document.createElement("p");
+      art.className = mine.length ? "note" : "note warnText";
+      art.textContent = !mine.length
+        ? (l.artworkName
+            ? `No image bound to this floor. Expected one named `
+              + `"${l.artworkName}" - if yours is called something else, `
+              + `select it and use "Belongs to a floor" above.`
+            : "No image bound to this floor.")
+        : `${mine.length} image${mine.length === 1 ? "" : "s"} bound, `
+          + `${shown.length ? "SHOWING" : "hidden"}.`;
+      d.append(art);
+    }
     /* The displacement factor is h/(H-h), so it runs away as a layer
      * approaches the projector. At a ceiling mount no realistic layer
      * gets near it; at the 50cm pinhole this table uses, the ceiling is

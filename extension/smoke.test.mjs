@@ -97,7 +97,7 @@ const KEYS = {
 /* `known` is whether Smoke can see this line at all; `blocks` is the
  * recorded intent on our own stamp. */
 const line = (id, slot, kind, known, blocks) => ({
-  id, metadata: {
+  id, layer: known ? "POINTER" : "DRAWING", metadata: {
     [WALL_KEY]: { layer: slot, kind, ...(blocks === undefined ? {} : { blocks }) },
     ...(known ? { [KEYS.visionLine]: true, [KEYS.blocking]: blocks !== false,
                   [KEYS.doubleSided]: true } : {}),
@@ -170,4 +170,19 @@ test("lights and foreign items are left alone", () => {
 test("nothing is written when the scene already matches", () => {
   const items = [line("g", 0, "wall", false, true), line("f2", 2, "wall", true, true)];
   assert.deepEqual(plan(building(), items), []);
+});
+
+test("an inactive floor is moved off the layer Smoke draws from", () => {
+  /* Taking its metadata away stopped the door markers and not the white
+   * wall lines, so its wall drawing evidently keys off the layer. */
+  const items = [line("g", 0, "wall", true, true)];
+  const [u] = plan(building(), items);
+  assert.equal(u.layer, "DRAWING");
+  const [back] = plan(building(true, false, false), [line("g", 0, "wall", false, true)]);
+  assert.equal(back.layer, "POINTER", "and put back when its floor comes up");
+});
+
+test("a wall already parked on the right layer is left alone", () => {
+  const parked = { ...line("g", 0, "wall", false, true), layer: "DRAWING" };
+  assert.deepEqual(plan(building(), [parked]), []);
 });

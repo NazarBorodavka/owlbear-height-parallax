@@ -521,8 +521,15 @@ check("the four kinds are kept distinguishable",
  * items Smoke itself made, since it publishes no contract. */
 const SMOKE = "com.battle-system.smoke";
 check("walls are Smoke vision lines by default",
-      ofKind("wall").every((w) => w.type === "CURVE" && w.layer === "POINTER"),
-      ofKind("wall").map((w) => `${w.type}/${w.layer}`).join(","));
+      ofKind("wall").every((w) => w.type === "CURVE"),
+      ofKind("wall").map((w) => w.type).join(","));
+/* Only the floor being shown sits on the layer Smoke draws from. Taking
+ * its metadata away stopped the door markers but not the white wall
+ * lines, so its wall drawing evidently keys off the layer. */
+check("only the floor being shown is on the layer Smoke draws from",
+      ofKind("wall").every((w) =>
+        w.layer === (w.metadata[WALL_KEY].layer === 2 ? "POINTER" : "DRAWING")),
+      ofKind("wall").map((w) => `${w.metadata[WALL_KEY].layer}:${w.layer}`).join(","));
 /* Whether Smoke can currently SEE a wall depends on which floor is being
  * shown -- the others are taken out of it entirely -- so the flags are
  * checked on the floor on top. */
@@ -799,6 +806,14 @@ mock.seedItem({ ...mkItem("dragged-in", cfgNow.layers[1].artworkName,
 await OBR.scene.items.updateItems([], () => {});
 await waitFor("the dragged-in image to bind itself",
   () => itemById("dragged-in").metadata["com.candlewickstudio.heightlayers/layerMember"] === 1);
+document.querySelector("#layerBody").closest("details").open = true;
+await waitFor("the layer settings to report on the artwork",
+  () => /image.* bound/.test(document.querySelector("#layerBody").textContent));
+check("each layer says whether its artwork is showing or hidden",
+      /SHOWING/.test(document.querySelector("#layerBody").textContent)
+      && /hidden/.test(document.querySelector("#layerBody").textContent),
+      document.querySelector("#layerBody").textContent.slice(0, 200));
+
 check("an image named after a floor binds itself, with no button pressed",
       itemById("dragged-in").metadata["com.candlewickstudio.heightlayers/layerMember"] === 1);
 check("and is stacked in floor order so it cannot sit under the floor below",
