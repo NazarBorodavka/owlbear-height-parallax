@@ -355,11 +355,11 @@ Also worth knowing:
   elevation regions this added**, which restores exactly what was there.
   Removing inactive floors reaches the same end without touching any of
   Smoke's data.
-* **If a floor still looks like it is showing through another**, open
-  **Layer settings**: each configured layer reports whether its artwork
-  is bound and whether it is *showing* or *hidden*. "I can see the other
-  floors" and "this floor's picture is the only one showing" look
-  identical from outside, and that line says which it is.
+* **If something looks wrong, Layer settings now says what is actually
+  happening**, per floor: how many of its wall/door/window items exist
+  and how many Smoke can currently see, and whether its artwork is bound
+  and *showing* or *hidden*. "All the walls are showing" and "only this
+  floor's are" look identical from outside; those lines say which it is.
 
 If anything stops working after a Smoke update — or to teach this
 extension a format it does not know yet — the **Inspect selection**

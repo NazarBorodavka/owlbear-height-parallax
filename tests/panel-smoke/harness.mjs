@@ -598,8 +598,15 @@ check("and the lights still travel with the map",
  * map_origin is not subtracted. */
 const firstWall = ofKind("wall").find((w) =>
   w.metadata[WALL_KEY].layer === 0 && w.points);
+/* A curve renders at position + point, and these are anchored at their
+ * first point -- Smoke's own are, and ours sitting at (0,0) with
+ * absolute coordinates was the one structural difference left between
+ * them. So the world position of the first point is the item's own. */
 check("wall coordinates land where the map actually is",
-      firstWall.points[0].x === 1750 && firstWall.points[0].y === 650,
+      firstWall.position.x === 1750 && firstWall.position.y === 650,
+      JSON.stringify(firstWall.position));
+check("and the points are relative to that anchor, as a curve's are",
+      firstWall.points[0].x === 0 && firstWall.points[0].y === 0,
       JSON.stringify(firstWall.points[0]));
 
 const after = normaliseConfig(mock.store.metadata[CONFIG_KEY]);
@@ -827,6 +834,11 @@ await waitFor("the dragged-in image to bind itself",
 document.querySelector("#layerBody").closest("details").open = true;
 await waitFor("the layer settings to report on the artwork",
   () => /image.* bound/.test(document.querySelector("#layerBody").textContent));
+check("each layer says how many of its walls Smoke can currently see",
+      /\d+ wall\/door\/window item\(s\), (\d+ given to Smoke|none given to Smoke)/
+        .test(document.querySelector("#layerBody").textContent),
+      document.querySelector("#layerBody").textContent.slice(0, 240));
+
 check("each layer says whether its artwork is showing or hidden",
       /SHOWING/.test(document.querySelector("#layerBody").textContent)
       && /hidden/.test(document.querySelector("#layerBody").textContent),

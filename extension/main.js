@@ -46,6 +46,7 @@ import {
 import {
   SMOKE_ELEVATION_KEY, SMOKE_BACKUP_KEY, regionsForLayers, readRegions,
   mergeRegions, depthForSlot, activeFloorSlot, planWallActivation,
+  ACTIVE_LAYER,
 } from "./smoke.mjs";
 import { PARALLAX_BASE_KEY, planParallax } from "./parallax.mjs";
 
@@ -597,6 +598,13 @@ function renderInspector() {
     name: it.name, id: it.id, type: it.type, layer: it.layer,
     visible: it.visible, locked: it.locked,
     attachedTo: it.attachedTo,
+    position: it.position,
+    scale: it.scale,
+    rotation: it.rotation,
+    zIndex: it.zIndex,
+    ...(it.type === "CURVE" ? { points: (it.points || []).slice(0, 4),
+                                tension: it.tension, closed: it.closed,
+                                style: it.style } : {}),
     ...(it.type === "PATH" ? { commands: (it.commands || []).slice(0, 4) } : {}),
     ...(it.type === "LINE" ? { startPosition: it.startPosition,
                                endPosition: it.endPosition } : {}),
@@ -1434,9 +1442,30 @@ async function runImport() {
        * difference left between them, which is the likeliest reason its
        * window tool would not bite on them. Travelling with the map is
        * worth less than Smoke's own tools working on what we create. */
-      const smokeLine = (points, kind, blocking) =>
-        buildCurve()
-          .points(points)
+      /* Anchored at its first point, with the rest relative to it.
+       *
+       * The metadata of an imported wall and one Smoke drew by hand are
+       * now identical, and Smoke still treats them differently -- its
+       * window tool will not bite on ours and it draws them in another
+       * colour. So the difference is in a field metadata does not cover,
+       * and the one structurally odd thing left was this: ours carried
+       * absolute scene coordinates with position pinned at (0, 0), so
+       * every wall on the map claimed to BE at the origin. Anything of
+       * Smoke's that indexes or hit-tests by an item's position would
+       * find nothing where the wall appears to be.
+       *
+       * It renders in exactly the same place either way -- a point is
+       * drawn at position + point -- so this costs nothing if the guess
+       * is wrong.
+       *
+       * Not attached to the map, either: Smoke's own carry no
+       * attachedTo, and that was the other structural difference.
+       */
+      const smokeLine = (points, kind, blocking) => {
+        const [first] = points;
+        return buildCurve()
+          .points(points.map((p) => ({ x: p.x - first.x, y: p.y - first.y })))
+          .position({ x: first.x, y: first.y })
           .tension(0)
           .closed(false)
           .visible(false)
@@ -1457,6 +1486,7 @@ async function runImport() {
             ...(kind === "window" ? { [SMOKE_KEYS.isWindow]: true } : {}),
           })
           .build();
+      };
 
       /* Dynamic Fog: a path on the fog layer is a wall, full stop. */
       const fogWall = (points, kind) =>
@@ -1741,6 +1771,23 @@ function renderLayers() {
     if (isConfigured(l)) {
       const mine = allItems.filter((it) => itemLayerMember(it) === i);
       const shown = mine.filter((it) => it.visible);
+      /* How many of this floor's walls Smoke can currently see. "All the
+       * walls are showing" and "only this floor's are" look the same
+       * from outside; this says which, per floor. */
+      const walls = allItems.filter((it) => {
+        const st = it.metadata && it.metadata[WALL_KEY];
+        return st && st.layer === i && st.kind !== "light";
+      });
+      if (walls.length) {
+        const live = walls.filter((w) =>
+          w.layer === ACTIVE_LAYER && w.metadata[SMOKE_KEYS.visionLine] === true);
+        const w = document.createElement("p");
+        w.className = "note";
+        w.textContent = `${walls.length} wall/door/window item(s), `
+          + `${live.length ? `${live.length} given to Smoke` : "none given to Smoke"}.`;
+        d.append(w);
+      }
+
       const art = document.createElement("p");
       art.className = mine.length ? "note" : "note warnText";
       art.textContent = !mine.length
