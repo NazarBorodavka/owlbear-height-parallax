@@ -579,6 +579,34 @@ the user rather than quietly scoping it down:
   separately in this extension's own stamp, so toggling is reversible and
   an open door never becomes a wall.
 
+  **Windows (2026-12-01).** Smoke's window is the same CURVE with one
+  more flag:
+
+  ```jsonc
+  "com.battle-system.smoke/isVisionLine": true,
+  "com.battle-system.smoke/blocking":     true,
+  "com.battle-system.smoke/doubleSided":  true,
+  "com.battle-system.smoke/isWindow":     true
+  ```
+
+  It BLOCKS — a window, not a hole in the wall; Smoke decides for itself
+  what sight does with one.
+
+  Universal VTT carries no window type and four real Dungeon Alchemist
+  exports have no portal field that distinguishes one. What does is
+  `closed`, settled by marking every portal on the rendered image and
+  looking: a closed portal renders as a door leaf set into the wall, an
+  open one as a window sill with light on the ground below — six and six
+  across a three-storey cabin. A door left OPEN in Dungeon Alchemist
+  would be indistinguishable from a window, so it is a setting
+  (`config.windowsFromOpenPortals`), not a certainty.
+
+  **Vision lines must not be attached to the map.** Everything else an
+  import creates is `attachedTo` the map image so it travels with it;
+  Smoke's own vision lines carry no `attachedTo`, and ours being children
+  of the map was the one structural difference left between them — the
+  likeliest reason its window tool would not bite on them.
+
   **Writing its elevation regions BROKE its line of sight (2026-12-01),
   and is no longer offered.** §6.7.2's advice not to write another
   extension's keys was right, and the undo it was built with is what made

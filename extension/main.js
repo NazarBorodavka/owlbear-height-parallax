@@ -292,6 +292,7 @@ async function syncWallActivation() {
           it.metadata[SMOKE_KEYS.blocking] = u.intent;
           it.metadata[SMOKE_KEYS.doubleSided] = true;
           if (u.isDoor) it.metadata[SMOKE_KEYS.isDoor] = true;
+          if (u.isWindow) it.metadata[SMOKE_KEYS.isWindow] = true;
         } else {
           /* Removed, not switched off. Smoke draws a marker for every
            * door it knows about whatever `blocking` says, so a floor
@@ -300,6 +301,7 @@ async function syncWallActivation() {
           delete it.metadata[SMOKE_KEYS.blocking];
           delete it.metadata[SMOKE_KEYS.doubleSided];
           delete it.metadata[SMOKE_KEYS.isDoor];
+          delete it.metadata[SMOKE_KEYS.isWindow];
         }
       }
     });
@@ -746,6 +748,24 @@ function renderImport() {
   lightRow.append(check("Also import each floor's lights", importLights,
                         (v) => { importLights = v; }));
   body.append(lightRow);
+
+  const winRow = document.createElement("div");
+  winRow.className = "row";
+  winRow.append(check("Open portals are windows, closed ones are doors",
+    cfg.windowsFromOpenPortals,
+    (v) => saveConfig((c) => { c.windowsFromOpenPortals = v; })));
+  body.append(winRow);
+
+  const winNote = document.createElement("p");
+  winNote.className = "note";
+  winNote.textContent = cfg.windowsFromOpenPortals
+    ? "Universal VTT has no window type, but Dungeon Alchemist renders a "
+      + "closed portal as a door and an open one as a window. Windows import "
+      + "as see-through, with no door marker. If your doors were left open "
+      + "in Dungeon Alchemist they will arrive as windows - switch this off "
+      + "and re-import."
+    : "Every portal is imported as a door, whatever its state.";
+  body.append(winNote);
 
   renderArtwork(body);
 
@@ -1391,7 +1411,10 @@ async function runImport() {
     const wantSmoke = cfg.fogSystem === "smoke" || cfg.fogSystem === "both";
     const wantFog = cfg.fogSystem === "fog" || cfg.fogSystem === "both";
     floors.forEach((f, slot) => {
-      const s = toScene(f.doc, { dpi: target.dpi, offset: target.offset });
+      const s = toScene(f.doc, {
+        dpi: target.dpi, offset: target.offset,
+        windowsFromOpen: cfg.windowsFromOpenPortals,
+      });
       const stamp = (kind, extra) =>
         ({ [WALL_KEY]: { layer: slot, source: f.name, kind, ...extra } });
       /* Everything is attached to the map, so the walls travel with it if
@@ -1404,15 +1427,24 @@ async function runImport() {
       /* Smoke & Spectre: an invisible, locked CURVE on the POINTER
        * layer. tension 0 keeps the segments straight -- a smoothed
        * vision line would not follow the wall it came from. */
-      const smokeLine = (points, kind, blocking, isDoor) =>
-        attach(buildCurve()
+      /* Deliberately NOT attached to the map, unlike everything else
+       * this import makes. Smoke's own vision lines are free-standing --
+       * one its window tool created carries no attachedTo at all -- and
+       * ours being children of the map image is the one structural
+       * difference left between them, which is the likeliest reason its
+       * window tool would not bite on them. Travelling with the map is
+       * worth less than Smoke's own tools working on what we create. */
+      const smokeLine = (points, kind, blocking) =>
+        buildCurve()
           .points(points)
           .tension(0)
           .closed(false)
           .visible(false)
           .locked(true)
           .layer("POINTER")
-          .name(isDoor ? "Vision Line (Door)" : "Vision Line (Line)")
+          .name(kind === "door" ? "Vision Line (Door)"
+                : kind === "window" ? "Vision Line (Window)"
+                : "Vision Line (Line)")
           .metadata({
             // `blocks` is the wall's INTENT -- a wall blocks, a door
             // imported open does not -- kept separately from whether it
@@ -1421,8 +1453,9 @@ async function runImport() {
             [SMOKE_KEYS.visionLine]: true,
             [SMOKE_KEYS.blocking]: blocking,
             [SMOKE_KEYS.doubleSided]: true,
-            ...(isDoor ? { [SMOKE_KEYS.isDoor]: true } : {}),
-          }))
+            ...(kind === "door" ? { [SMOKE_KEYS.isDoor]: true } : {}),
+            ...(kind === "window" ? { [SMOKE_KEYS.isWindow]: true } : {}),
+          })
           .build();
 
       /* Dynamic Fog: a path on the fog layer is a wall, full stop. */
@@ -1447,7 +1480,7 @@ async function runImport() {
       // they differ for the parallax silhouette later.
       const addWalls = (lines, kind) => {
         for (const points of lines) {
-          if (wantSmoke) toAdd.push(smokeLine(points, kind, true, false));
+          if (wantSmoke) toAdd.push(smokeLine(points, kind, true));
           if (wantFog) toAdd.push(fogWall(points, kind));
         }
       };
@@ -1460,9 +1493,22 @@ async function runImport() {
        * open/closed state for Dynamic Fog to act on. */
       for (const d of s.doors) {
         const [a, b] = d.points;
-        // Smoke decides passage with `blocking`, so an open door arrives
-        // open rather than as a wall somebody has to go and open.
-        if (wantSmoke) toAdd.push(smokeLine(d.points, "door", d.closed, true));
+        /* Smoke decides passage with `blocking`, so a door arrives in
+         * the state it was exported in. A WINDOW is imported as a vision
+         * line that does not block -- you can see through a window --
+         * and crucially without the door flag, so Smoke does not put a
+         * door marker on every window. It is stamped as a window so it
+         * can be turned into a real Smoke window object once that format
+         * is known; Smoke publishes none. */
+        /* A Smoke window BLOCKS -- read off one its own tool made,
+         * which carries blocking: true alongside isWindow. It is a
+         * window, not a hole in the wall, and Smoke decides for itself
+         * what sight does with one. A door arrives in the state it was
+         * exported in. */
+        if (wantSmoke) {
+          toAdd.push(smokeLine(d.points, d.kind,
+                               d.kind === "window" ? true : d.blocking));
+        }
         if (wantFog) {
           toAdd.push(attach(buildLine()
             .startPosition(a)
@@ -1471,9 +1517,9 @@ async function runImport() {
             .strokeOpacity(1)
             .strokeWidth(stroke)
             .layer("FOG")
-            .name(`${f.label} door${d.closed ? "" : " (open)"}`)
+            .name(`${f.label} ${d.kind}${d.closed ? "" : " (open)"}`)
             .metadata({
-              ...stamp("door"),
+              ...stamp(d.kind),
               [FOG_DOORS_KEY]: [{
                 open: !d.closed,
                 start: { index: 0, distance: 0 },
@@ -1559,6 +1605,7 @@ async function runImport() {
     const count = (k) => toAdd.filter((i) => i.metadata[WALL_KEY].kind === k).length;
     setStatus(`Imported ${floors.length} floor(s): `
       + `${count("wall") + count("object")} wall(s), ${count("door")} door(s)`
+      + `${count("window") ? `, ${count("window")} window(s)` : ""}`
       + `${importLights ? `, ${count("light")} light(s)` : ""}.`);
     // Keep the parsed floors: their artwork is the only copy there is,
     // and extracting it is the next step.
@@ -2140,6 +2187,7 @@ const SMOKE_KEYS = {
   blocking: `${SMOKE}/blocking`,
   doubleSided: `${SMOKE}/doubleSided`,
   isDoor: `${SMOKE}/isDoor`,
+  isWindow: `${SMOKE}/isWindow`,
 };
 
 const MENU_ID = "com.candlewickstudio.heightlayers/set-height";

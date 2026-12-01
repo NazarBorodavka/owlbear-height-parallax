@@ -143,6 +143,12 @@ export function defaultConfig() {
      * viewport to do it, which is the one thing HANDOFF 4.3 asks this
      * extension not to do unasked. */
     parallax: false,
+    /* Dungeon Alchemist's `closed` separates doors from windows -- a
+     * closed portal renders as a door leaf, an open one as a window sill
+     * -- but a door left open in Dungeon Alchemist would look the same
+     * as a window from the file. Switch this off and every portal is
+     * imported as a door, which is the old behaviour. */
+    windowsFromOpenPortals: true,
     projector: {
       // A projector client following this view through Sync View is the
       // arrangement this project actually uses.
@@ -234,7 +240,8 @@ function normaliseLayer(raw, i) {
 export function normaliseConfig(raw) {
   const d = defaultConfig();
   if (!raw || typeof raw !== "object") return d;
-  const { version, projector, layers, fogSystem, parallax, ...rest } = raw;
+  const { version, projector, layers, fogSystem, parallax,
+          windowsFromOpenPortals, ...rest } = raw;
   const p = (projector && typeof projector === "object") ? projector : {};
   const { source, useTrackerExtensionRect, manualRect, heightCm, cellMm,
           ...prest } = p;
@@ -263,6 +270,7 @@ export function normaliseConfig(raw) {
       ? version : SCHEMA_VERSION,
     fogSystem: FOG_SYSTEMS.includes(fogSystem) ? fogSystem : d.fogSystem,
     parallax: bool(parallax, d.parallax),
+    windowsFromOpenPortals: bool(windowsFromOpenPortals, d.windowsFromOpenPortals),
     projector: {
       ...prest,
       source: src,

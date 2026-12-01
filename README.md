@@ -331,10 +331,24 @@ Both halves were needed. Removing the keys stopped the door markers and
 not the wall lines, so Smoke's wall drawing evidently keys off the layer
 an item sits on rather than off its metadata.
 
+**Doors and windows are told apart.** Universal VTT has no window type,
+but Dungeon Alchemist renders a *closed* portal as a door and an *open*
+one as a window — confirmed by marking every portal on the rendered image
+and looking. Doors import as doors, windows as Smoke windows
+(`isWindow`), so you do not get a door marker on every window.
+
+If your doors were left open in Dungeon Alchemist they will arrive as
+windows, because the file cannot tell them apart. Untick **"Open portals
+are windows, closed ones are doors"** and re-import.
+
 Also worth knowing:
 
 * Imported walls are **invisible and locked**, exactly like the ones
   Smoke makes, so you will only see them with Smoke's own tools selected.
+  They are also **free-standing**, not attached to the map — Smoke's own
+  are, and ours being children of the map image stopped its window tool
+  biting on them. The trade is that they no longer move if you move the
+  map; re-import if you do.
 * **Writing Smoke's own elevation regions is no longer offered.** It
   broke Smoke's line of sight in testing. If a scene still carries
   regions from when it was, the import section offers **Undo the

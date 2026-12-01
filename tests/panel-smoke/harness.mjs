@@ -553,6 +553,15 @@ check("doors on the floor being shown are flagged as doors",
       ofKind("door").filter((d) => d.metadata[WALL_KEY].layer === 2)
         .every((d) => d.type === "CURVE" && d.metadata[`${SMOKE}/isDoor`] === true),
       JSON.stringify(ofKind("door").find((d) => d.metadata[WALL_KEY].layer === 2)));
+/* Universal VTT has no window type; Dungeon Alchemist's `closed`
+ * separates them, which was settled by marking every portal on the
+ * rendered image and looking. The fixture's portal is closed, so it is
+ * a door -- the window path is covered in the unit tests. */
+check("a door gets the door flag and not the window one",
+      ofKind("door").filter((d) => d.metadata[WALL_KEY].layer === 2)
+        .every((d) => !(`${SMOKE}/isWindow` in d.metadata)),
+      "a door must not arrive flagged as a window");
+
 check("and doors on the floors below are not given to Smoke at all",
       ofKind("door").filter((d) => d.metadata[WALL_KEY].layer !== 2)
         .every((d) => !(`${SMOKE}/isDoor` in d.metadata)),
@@ -570,9 +579,18 @@ check("switching to Dynamic Fog is just a setting",
       normaliseConfig(mock.store.metadata[CONFIG_KEY]).fogSystem === "fog");
 await saveCfg((c) => { c.fogSystem = "smoke"; });
 
-check("everything is attached to the map, so it travels with it",
-      imported.every((i) => i.attachedTo === "item-map2"),
-      imported.map((i) => i.attachedTo).join(","));
+/* Smoke's vision lines are deliberately NOT attached: the ones its own
+ * tools create carry no attachedTo, and ours being children of the map
+ * was the one structural difference left between them -- the likeliest
+ * reason its window tool would not bite on them. Lights still travel
+ * with the map, which has no such constraint. */
+check("Smoke's vision lines are free-standing, as its own are",
+      imported.filter((i) => i.type === "CURVE")
+        .every((i) => i.attachedTo === undefined),
+      imported.filter((i) => i.type === "CURVE").map((i) => i.attachedTo).join(","));
+check("and the lights still travel with the map",
+      ofKind("light").every((i) => i.attachedTo === "item-map2"),
+      ofKind("light").map((i) => i.attachedTo).join(","));
 
 /* The alignment arithmetic, end to end: source cell (7,2), map_origin
  * (2,1), dpi 150, map corner at (1000,500) -> 1000 + 5*150 = 1750,

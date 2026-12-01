@@ -282,7 +282,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
-const real = () => readdirSync(FIX).filter((f) => f.endsWith(".dd2vtt")).sort()
+const real = () => readdirSync(FIX).filter((f) => f.startsWith("da-export_")).sort()
   .map((name) => ({ name, doc: parseUvtt(readFileSync(join(FIX, name), "utf8"), name) }));
 
 test("a real three-storey export becomes three stacked layers", () => {
@@ -347,4 +347,44 @@ test("every doorway in a real export is a gap that needs a door", () => {
   }
   // Mixed open and closed in a real map, and only the closed ones block.
   assert.ok(s.doors.some((d) => d.blocking) && s.doors.some((d) => !d.blocking));
+});
+
+/* ------------------------------------------------------------------ */
+/* Doors and windows                                                   */
+/* ------------------------------------------------------------------ */
+/* Universal VTT has no window type, and four real exports confirmed no
+ * portal field distinguishes one -- only `closed` varies. What settled
+ * it was marking every portal on the rendered image and looking: a
+ * closed portal is a door leaf set into the wall, an open one is a
+ * window sill with light on the ground below. Six and six across a
+ * three-storey cabin, perfectly correlated.
+ *
+ * The fixture is that export's upper floor, with the artwork replaced by
+ * a 1x1 JPEG.
+ */
+test("a closed portal is a door and an open one is a window", () => {
+  const doc = parseUvtt(
+    readFileSync(join(FIX, "da-doors-and-windows_01.dd2vtt"), "utf8"),
+    "da-doors-and-windows_01.dd2vtt");
+  const s = toScene(doc, { dpi: 150 });
+  assert.equal(s.doors.length, 6);
+  const doors = s.doors.filter((d) => d.kind === "door");
+  const windows = s.doors.filter((d) => d.kind === "window");
+  assert.equal(doors.length, 2, "the two closed portals");
+  assert.equal(windows.length, 4, "the four open ones");
+  assert.ok(doors.every((d) => d.closed && d.blocking), "a door arrives shut");
+  // A Smoke window blocks: read off one its own tool made, which carries
+  // blocking: true alongside isWindow. It is a window, not a hole.
+  assert.ok(windows.every((w) => !w.closed), "a window is not a shut door");
+});
+
+test("the classification can be switched off, because it is a reading", () => {
+  /* A door left OPEN in Dungeon Alchemist is indistinguishable from a
+   * window in the file, so this has to be reversible. */
+  const doc = parseUvtt(
+    readFileSync(join(FIX, "da-doors-and-windows_01.dd2vtt"), "utf8"));
+  const s = toScene(doc, { dpi: 150, windowsFromOpen: false });
+  assert.ok(s.doors.every((d) => d.kind === "door"));
+  assert.equal(s.doors.filter((d) => d.blocking).length, 2,
+               "and the open ones are still open doors");
 });

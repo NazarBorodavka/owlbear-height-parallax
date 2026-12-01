@@ -153,7 +153,9 @@ export function imageMime(base64) {
  *
  * `offset` is where the GM wants the map's top-left corner to sit.
  */
-export function toScene(doc, { dpi, offset = { x: 0, y: 0 } }) {
+export function toScene(doc, {
+  dpi, offset = { x: 0, y: 0 }, windowsFromOpen = true,
+} = {}) {
   if (!(dpi > 0)) throw new UvttError("The scene's grid size could not be read.");
   const p = (q) => ({
     x: offset.x + (q.x - doc.origin.x) * dpi,
@@ -178,10 +180,26 @@ export function toScene(doc, { dpi, offset = { x: 0, y: 0 } }) {
      * window type and neither does Owlbear's Wall, so a window imports as
      * whatever its closed state says, which is the best available answer.
      */
+    /* Doors AND windows. The format has no type on a portal -- checked
+     * against the spec and against four real exports -- but Dungeon
+     * Alchemist's `closed` turns out to separate them, which was settled
+     * by marking every portal on the rendered image and looking:
+     *
+     *   closed: true   a door leaf set into the wall
+     *   closed: false  a window sill, with light on the ground below
+     *
+     * Six and six across a three-storey cabin, perfectly correlated. The
+     * reading that explains it is that a door has an open/closed state
+     * and was exported shut, while a window is a portal that never
+     * blocks. It follows that a door left OPEN in Dungeon Alchemist
+     * would be indistinguishable from a window, which is why this is a
+     * setting rather than a certainty.
+     */
     doors: doc.portals.map((pt) => ({
       points: pt.bounds.map(p),
       blocking: pt.closed,
       closed: pt.closed,
+      kind: windowsFromOpen && !pt.closed ? "window" : "door",
     })),
     lights: doc.lights.map((l) => ({ ...l, position: p(l.position),
                                     rangeScene: l.range * dpi })),

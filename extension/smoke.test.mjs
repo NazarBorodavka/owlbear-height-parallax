@@ -186,3 +186,15 @@ test("a wall already parked on the right layer is left alone", () => {
   const parked = { ...line("g", 0, "wall", false, true), layer: "DRAWING" };
   assert.deepEqual(plan(building(), [parked]), []);
 });
+
+test("a window is restored as a window, not as a door", () => {
+  /* Read off one Smoke's own tool made: a window is isVisionLine +
+   * blocking + doubleSided + isWindow. It blocks -- it is a window, not
+   * a hole in the wall. */
+  const win = { id: "w", layer: "DRAWING", metadata: {
+    [WALL_KEY]: { layer: 0, kind: "window", blocks: true } } };
+  const [u] = plan(building(true, false, false), [win]);
+  assert.equal(u.isWindow, true);
+  assert.equal(u.isDoor, false);
+  assert.equal(u.intent, true, "a Smoke window blocks");
+});

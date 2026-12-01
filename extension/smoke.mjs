@@ -164,7 +164,8 @@ export function planWallActivation(cfg, items, { wallKey, keys }) {
     const layerWrong = it.layer !== (want ? ACTIVE_LAYER : PARKED_LAYER);
     if (known === want && !needsIntent && !blockingWrong && !layerWrong) continue;
     updates.push({
-      id: it.id, active: want, intent, isDoor: stamp.kind === "door",
+      id: it.id, active: want, intent,
+      isDoor: stamp.kind === "door", isWindow: stamp.kind === "window",
       layer: want ? ACTIVE_LAYER : PARKED_LAYER,
     });
   }
