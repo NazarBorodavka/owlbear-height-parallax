@@ -132,8 +132,13 @@ export function footprintPolygons(segments, dpi) {
       const first = loop[0], last = loop[loop.length - 1];
       if (loop.length > 1 && first[0] === last[0] && first[1] === last[1]) loop.pop();
       if (loop.length >= 4) {
+        /* Half a sample back. A sample at index x is CENTRED on
+         * minX + x*res, so the square it occupies runs from x-0.5 to
+         * x+0.5; tracing its corners as x..x+1 draws the whole outline
+         * half a sample to the right and down, which is exactly how it
+         * looked on the map. */
         polys.push(simplify(loop).map(([x, y]) =>
-          ({ x: minX + x * res, y: minY + y * res })));
+          ({ x: minX + (x - 0.5) * res, y: minY + (y - 0.5) * res })));
       }
     }
   }

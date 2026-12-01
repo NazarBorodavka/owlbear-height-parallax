@@ -11,8 +11,7 @@
  */
 import OBR from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import {
-  CONFIG_KEY, HEIGHT_KEY, HEIGHT_STEP, HEIGHT_MAX,
-  normaliseConfig, snapHeight, isConfigured, itemHeight,
+  CONFIG_KEY, HEIGHT_KEY, normaliseConfig, isConfigured, itemHeight,
 } from "./config.mjs";
 
 const fmtH = (h) => `${h.toFixed(1).replace(/\.0$/, "")} cell${h === 1 ? "" : "s"}`;
@@ -43,25 +42,24 @@ function render(cfg, items) {
     ? `${items.length} items, <b>mixed heights</b>`
     : `${items.length === 1 ? (items[0].name || "1 item") : items.length + " items"} at <b>${fmtH(heights[0])}</b>`;
 
-  const add = (label, fn, title) => {
-    const b = document.createElement("button");
-    b.textContent = label;
-    if (title) b.title = title;
-    b.addEventListener("click", () => set(fn(heights)));
-    quick.append(b);
-  };
-
-  add("Ground", () => 0);
+  /* Floors only -- no free-height stepper and no separate "Ground". A
+   * height matching no floor cannot be toggled with the layer strip, so
+   * it is a trap rather than a feature, and "ground" is the floor at
+   * zero. */
+  const floors = cfg.layers.filter(isConfigured);
+  if (!floors.length) {
+    cur.textContent += " - no floors set up yet";
+    return;
+  }
   for (const l of cfg.layers) {
     if (!isConfigured(l)) continue;
-    add(l.label, () => l.heightCells, `${l.label} at ${fmtH(l.heightCells)}`);
+    const b = document.createElement("button");
+    b.textContent = l.label;
+    b.title = `Stand on ${l.label}, at ${fmtH(l.heightCells)}`;
+    if (heights.length === 1 && heights[0] === l.heightCells) b.classList.add("on");
+    b.addEventListener("click", () => set(l.heightCells));
+    quick.append(b);
   }
-  // The steppers stay available even with no layers configured at all, so
-  // a height that matches no slot is reachable -- which the save format
-  // explicitly allows (an unlabeled ledge at 1.5).
-  const base = heights.length > 1 ? 0 : heights[0];
-  add("-0.5", () => Math.max(0, snapHeight(base - HEIGHT_STEP)));
-  add("+0.5", () => Math.min(HEIGHT_MAX, snapHeight(base + HEIGHT_STEP)));
 }
 
 async function set(height) {

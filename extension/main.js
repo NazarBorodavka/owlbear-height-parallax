@@ -132,6 +132,7 @@ function adoptMetadata(meta) {
   void syncVisibility();
   void syncWallActivation();
   void syncFogColour();
+  void syncBuildingFog();
   updateParallaxLoop();
 }
 
@@ -497,6 +498,7 @@ function renderAll() {
   renderLayers();
   renderSelection();
   renderImport();
+  renderFog();
   renderProjector();
   renderInspector();
 }
@@ -675,69 +677,6 @@ function renderImport() {
   }, { min: HEIGHT_STEP, max: maxUsefulHeightCells(cfg), placeholder: "cells" }));
   body.append(r);
 
-  /* Which fog extension the walls are made for. There is no neutral
-   * form -- Owlbear has no wall item an extension can create -- so this
-   * has to be chosen rather than detected. */
-  const fogRow = document.createElement("div");
-  fogRow.className = "row";
-  const fogSel = document.createElement("select");
-  for (const [value, label] of [
-    ["smoke", "Walls for: Smoke & Spectre"],
-    ["fog", "Walls for: Dynamic Fog"],
-    ["both", "Walls for: both"],
-  ]) {
-    const o = document.createElement("option");
-    o.value = value; o.textContent = label;
-    o.selected = cfg.fogSystem === value;
-    fogSel.append(o);
-  }
-  fogSel.addEventListener("change", () =>
-    saveConfig((c) => { c.fogSystem = fogSel.value; }));
-  fogRow.append(fogSel);
-  body.append(fogRow);
-
-  if (cfg.fogSystem !== "fog") {
-    const n = document.createElement("p");
-    n.className = "note";
-    n.textContent = "Smoke & Spectre's vision lines are invisible and locked, "
-      + "so after importing you will see the doors and walls only with its "
-      + "own tools selected.";
-    body.append(n);
-
-    /* Smoke keeps elevation as polygon regions in its own scene
-     * metadata, with a Depth of 1-5; its vision lines carry no elevation
-     * at all. So the layers can be mapped onto its depths, but only as
-     * regions, and writing them means writing a key this extension does
-     * not own -- hence the undo, and hence it being a button rather than
-     * part of the import. */
-    const configured = cfg.layers.filter(isConfigured);
-    if (configured.length) {
-      /* Writing Smoke's own elevation regions broke its line of sight in
-       * testing, so it is no longer offered -- see HANDOFF 6.7. Only the
-       * undo remains, for scenes where it was already done. What
-       * replaced it is simpler and does not touch Smoke's data at all:
-       * floors that are not being shown are removed from Smoke
-       * entirely, so it only ever has one floor's walls to reason
-       * about. */
-      const e = document.createElement("p");
-      e.className = "note";
-      e.textContent = "Only the floor you are looking at is given to Smoke: "
-        + "the others' walls and doors are taken out of it entirely, so its "
-        + "markers and its line of sight are always for the floor on top.";
-      body.append(e);
-      if (Array.isArray(sceneMetadata[SMOKE_BACKUP_KEY])) {
-        const er = document.createElement("div");
-        er.className = "row";
-        const u = document.createElement("button");
-        u.textContent = "Undo the elevation regions this added";
-        u.title = "Put Smoke's elevation regions back exactly as they were.";
-        u.addEventListener("click", () => void restoreSmokeElevation());
-        er.append(u);
-        body.append(er);
-      }
-    }
-  }
-
   /* A visible switch, because importing twenty-odd lights changes how a
    * scene looks and should not arrive as a surprise. */
   const lightRow = document.createElement("div");
@@ -745,40 +684,6 @@ function renderImport() {
   lightRow.append(check("Also import each floor's lights", importLights,
                         (v) => { importLights = v; }));
   body.append(lightRow);
-
-  const winRow = document.createElement("div");
-  winRow.className = "row";
-  winRow.append(check("Open portals are windows, closed ones are doors",
-    cfg.windowsFromOpenPortals,
-    (v) => saveConfig((c) => { c.windowsFromOpenPortals = v; })));
-  body.append(winRow);
-
-  const winNote = document.createElement("p");
-  winNote.className = "note";
-  winNote.textContent = cfg.windowsFromOpenPortals
-    ? "Universal VTT has no window type, but Dungeon Alchemist renders a "
-      + "closed portal as a door and an open one as a window. Windows import "
-      + "as see-through, with no door marker. If your doors were left open "
-      + "in Dungeon Alchemist they will arrive as windows - switch this off "
-      + "and re-import."
-    : "Every portal is imported as a door, whatever its state.";
-  body.append(winNote);
-
-  const buildingFogRow = document.createElement("div");
-  buildingFogRow.className = "row";
-  const fogBtn = document.createElement("button");
-  fogBtn.textContent = "Fog the building only";
-  fogBtn.title = "Work out the shape of the floor being shown from its "
-    + "walls, fog that, and leave the outdoors clear.";
-  fogBtn.addEventListener("click", () => void fogTheBuilding());
-  buildingFogRow.append(fogBtn);
-  if (allItems.some((it) => it.metadata && it.metadata[FOG_KEY])) {
-    const clr = document.createElement("button");
-    clr.textContent = "Clear it";
-    clr.addEventListener("click", () => void clearGeneratedFog());
-    buildingFogRow.append(clr);
-  }
-  body.append(buildingFogRow);
 
   renderArtwork(body);
 
@@ -988,20 +893,12 @@ async function rebuildPlan() {
  * paths are the holes you have already explored. Clearing it makes the
  * paths BE the fog, which is what "only the rooms" needs.
  */
-async function fogTheBuilding() {
-  const slot = activeFloorSlot(cfg.layers);
-  if (slot === null) {
-    setStatus("No floor is being shown, so there is nothing to fog.", "warn");
-    return;
-  }
-  const dpi = lastPlacement && lastPlacement.dpi;
-  if (!(dpi > 0)) {
-    setStatus("Import a map first - the shape comes from its walls.", "warn");
-    return;
-  }
-  /* Door and window spans are included deliberately: without them the
-   * flood that finds the outside escapes through every doorway and
-   * nothing is ever inside. */
+/* Kept in step with the floor being shown, not pressed by hand: the
+ * shape changes with the floor, so a button would be a button you had to
+ * remember to press. */
+let applyingFog = false;
+
+function fogSegmentsFor(slot) {
   const segs = [];
   for (const it of allItems) {
     const st = it.metadata && it.metadata[WALL_KEY];
@@ -1010,49 +907,58 @@ async function fogTheBuilding() {
       ({ x: p.x + it.position.x, y: p.y + it.position.y }));
     for (let i = 0; i + 1 < pts.length; i++) segs.push({ a: pts[i], b: pts[i + 1] });
   }
-  if (!segs.length) {
-    setStatus("This floor has no walls to take a shape from.", "warn");
-    return;
-  }
-  const polys = footprintPolygons(segs, dpi);
-  if (!polys.length) {
-    setStatus("No enclosed area was found on this floor.", "warn");
-    return;
-  }
-  try {
-    const old = allItems.filter((it) => it.metadata && it.metadata[FOG_KEY]);
-    if (old.length) await OBR.scene.items.deleteItems(old.map((it) => it.id));
-    await OBR.scene.fog.setFilled(false);
-    await step(`fogging ${polys.length} enclosed area(s)`, () =>
-      OBR.scene.items.addItems(polys.map((poly) =>
-        buildPath()
-          .commands([
-            [Command.MOVE, poly[0].x, poly[0].y],
-            ...poly.slice(1).map((p) => [Command.LINE, p.x, p.y]),
-          ])
-          .fillRule("nonzero")
-          .layer("FOG")
-          .name("Fog Path")
-          .metadata({ [FOG_KEY]: { layer: slot } })
-          .build())));
-    setStatus(`Fogged ${polys.length} enclosed area(s) on `
-      + `${cfg.layers[slot].label} and cleared the outdoors. Fog fill is now `
-      + `off, so only what is drawn is fogged.`);
-  } catch (e) {
-    setStatus(`Could not generate the fog - ${describeError(e)}`, "bad");
-    recordError(e && e.cause !== undefined ? e.cause : e);
-  }
+  return segs;
 }
 
-async function clearGeneratedFog() {
-  const old = allItems.filter((it) => it.metadata && it.metadata[FOG_KEY]);
-  if (!old.length) { setStatus("No generated fog to clear.", "warn"); return; }
+async function syncBuildingFog() {
+  if (!mayWriteVisibility() || applyingFog) return;
+  const mine = allItems.filter((it) => it.metadata && it.metadata[FOG_KEY]);
+  const slot = activeFloorSlot(cfg.layers);
+  const want = !!cfg.buildingFog && slot !== null;
+  const already = mine.length
+    && mine.every((it) => it.metadata[FOG_KEY].layer === slot);
+  if (!want && !mine.length) return;
+  if (want && already) return;
+
+  applyingFog = true;
   try {
-    await OBR.scene.items.deleteItems(old.map((it) => it.id));
-    setStatus(`Removed ${old.length} generated fog region(s). Fog you drew `
-      + `yourself is untouched.`);
+    if (mine.length) await OBR.scene.items.deleteItems(mine.map((it) => it.id));
+    if (!want) {
+      // Put the scene's own fog back the way it was found.
+      if (typeof cfg.fogFilledBefore === "boolean") {
+        await OBR.scene.fog.setFilled(cfg.fogFilledBefore);
+        await saveConfig((c) => { c.fogFilledBefore = null; });
+      }
+      return;
+    }
+    const dpi = (lastPlacement && lastPlacement.dpi)
+      || await OBR.scene.grid.getDpi();
+    /* Door and window spans count as walls here: without them the flood
+     * that finds the outside escapes through every doorway and nothing
+     * is ever inside. */
+    const polys = footprintPolygons(fogSegmentsFor(slot), dpi);
+    if (!polys.length) return;
+    if (typeof cfg.fogFilledBefore !== "boolean") {
+      const was = await OBR.scene.fog.getFilled();
+      await saveConfig((c) => { c.fogFilledBefore = was; });
+    }
+    await OBR.scene.fog.setFilled(false);
+    await OBR.scene.items.addItems(polys.map((poly) =>
+      buildPath()
+        .commands([
+          [Command.MOVE, poly[0].x, poly[0].y],
+          ...poly.slice(1).map((p) => [Command.LINE, p.x, p.y]),
+        ])
+        .fillRule("nonzero")
+        .layer("FOG")
+        .name("Fog Path")
+        .metadata({ [FOG_KEY]: { layer: slot } })
+        .build()));
   } catch (e) {
-    setStatus(`Could not clear the fog - ${describeError(e)}`, "bad");
+    setStatus(`Could not update the building fog: ${describeError(e)}`, "bad");
+    recordError(e && e.cause !== undefined ? e.cause : e);
+  } finally {
+    applyingFog = false;
   }
 }
 
@@ -1207,6 +1113,96 @@ function updateParallaxLoop() {
   }
   // One pass either way: on to place the floors, off to put them back.
   void syncParallax();
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Fog and vision                                                      */
+/* ------------------------------------------------------------------ */
+/* Collected here rather than scattered through the importer: which fog
+ * extension the walls are made for, what happens to the floors that are
+ * not being shown, and the fog this extension generates itself. None of
+ * it is about importing, and all of it is about what the table sees. */
+function renderFog() {
+  const body = $("fogBody");
+  if (!body) return;
+  body.innerHTML = "";
+  if (!sceneReady) { body.innerHTML = `<p class="note">No scene is open.</p>`; return; }
+
+  /* There is no neutral wall format -- Owlbear has no wall item an
+   * extension can create -- so this has to be chosen, not detected. */
+  const fogRow = document.createElement("div");
+  fogRow.className = "row";
+  const fogSel = document.createElement("select");
+  for (const [value, label] of [
+    ["smoke", "Walls for: Smoke & Spectre"],
+    ["fog", "Walls for: Dynamic Fog"],
+    ["both", "Walls for: both"],
+  ]) {
+    const o = document.createElement("option");
+    o.value = value; o.textContent = label;
+    o.selected = cfg.fogSystem === value;
+    fogSel.append(o);
+  }
+  fogSel.addEventListener("change", () =>
+    saveConfig((c) => { c.fogSystem = fogSel.value; }));
+  fogRow.append(fogSel);
+  body.append(fogRow);
+
+  if (cfg.fogSystem !== "fog") {
+    const n = document.createElement("p");
+    n.className = "note";
+    n.textContent = "Only the floor you are looking at exists for Smoke: the "
+      + "others' walls and doors are deleted and rebuilt when you switch to "
+      + "them, so its markers and its line of sight are always for the floor "
+      + "on top. Its vision lines are invisible and locked, like its own, so "
+      + "you will see them only with its tools selected.";
+    body.append(n);
+    if (Array.isArray(sceneMetadata[SMOKE_BACKUP_KEY])) {
+      const er = document.createElement("div");
+      er.className = "row";
+      const u = document.createElement("button");
+      u.textContent = "Undo the elevation regions this once added";
+      u.title = "Writing Smoke's own elevation regions broke its line of "
+        + "sight, and is no longer done. This puts them back as they were.";
+      u.addEventListener("click", () => void restoreSmokeElevation());
+      er.append(u);
+      body.append(er);
+    }
+  }
+
+  const winRow = document.createElement("div");
+  winRow.className = "row";
+  winRow.append(check("Open portals are windows, closed ones are doors",
+    cfg.windowsFromOpenPortals,
+    (v) => saveConfig((c) => { c.windowsFromOpenPortals = v; })));
+  body.append(winRow);
+
+  const winNote = document.createElement("p");
+  winNote.className = "note";
+  winNote.textContent = cfg.windowsFromOpenPortals
+    ? "Universal VTT has no window type, but Dungeon Alchemist renders a "
+      + "closed portal as a door and an open one as a window. If your doors "
+      + "were left open there they arrive as windows - switch this off and "
+      + "re-import."
+    : "Every portal is imported as a door, whatever its state.";
+  body.append(winNote);
+
+  const bfRow = document.createElement("div");
+  bfRow.className = "row";
+  bfRow.append(check("Fog the building, leave the outdoors clear",
+    !!cfg.buildingFog, (v) => saveConfig((c) => { c.buildingFog = v; })));
+  body.append(bfRow);
+
+  const bfNote = document.createElement("p");
+  bfNote.className = "note";
+  bfNote.textContent = cfg.buildingFog
+    ? "On. The shape comes from the floor's own walls and follows it as you "
+      + "switch floors. Fog fill is off while this is on, and goes back as "
+      + "it was when you switch it off."
+    : "Off. When on, the floor being shown is fogged and the outdoors is "
+      + "left clear, worked out from that floor's walls.";
+  body.append(bfNote);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1737,7 +1733,6 @@ async function runImport() {
           // the map. Only the storeys above it occlude what is below.
           hidesBelow: f.heightCells > 0,
           enabled: true,
-          wallItemIds: byLayer.get(slot) || [],
           geometry: geometryBySlot.get(slot) || [],
         };
       });
@@ -1868,12 +1863,6 @@ function renderLayers() {
       check(`Hides what is below it`, l.hidesBelow, (v) =>
         saveConfig((c) => { c.layers[i].hidesBelow = v; })),
     );
-    const r3 = document.createElement("div");
-    r3.className = "row";
-    r3.append(
-      check(`Blocks vision for the layer below`, l.blocksVisionBelow, (v) =>
-        saveConfig((c) => { c.layers[i].blocksVisionBelow = v; })),
-    );
 
     /* Owlbear's fog has a colour and nothing else -- no texture, no
      * image -- so "earth under, roof over" is as far as its own fog can
@@ -1897,7 +1886,7 @@ function renderLayers() {
     r4.append(fogLab, fogIn, fogOff);
     d.append(r4);
 
-    d.append(r1, r2, r3);
+    d.append(r1, r2);
 
     /* What this layer's artwork is actually doing right now.
      *
@@ -2043,50 +2032,57 @@ function renderSelection() {
     ? (selItems[0].name || "1 item")
     : `${selItems.length} items`;
 
-  const r = document.createElement("div");
-  r.className = "row";
-  const lab = document.createElement("label");
-  lab.className = "grow";
-  lab.textContent = mixed ? "Mixed heights" : `Height: ${fmtH(heights[0])}`;
-  r.append(lab, stepper(mixed ? null : heights[0],
-    (v) => setItemHeights(selection, v === null ? 0 : v), { placeholder: "mixed" }));
-  body.append(r);
+  const configured = cfg.layers.filter(isConfigured);
+  if (!configured.length) {
+    body.innerHTML = `<p class="note">No floors yet. Give a layer a height `
+      + `in Layer settings and it appears here.</p>`;
+    return;
+  }
+
+  /* Floors only. There is no free-height stepper and no separate Ground
+   * button: a height that matches no floor cannot be toggled with the
+   * layer strip, so it is a trap rather than a feature, and "ground" is
+   * just the floor at zero. */
+  const cur = document.createElement("p");
+  cur.className = "note";
+  const named = (h) => {
+    const l = cfg.layers.find((x) => isConfigured(x) && x.heightCells === h);
+    return l ? l.label : `${fmtH(h)} (no floor)`;
+  };
+  cur.textContent = mixed
+    ? `${selItems.length} items on different floors.`
+    : `On ${named(heights[0])}.`;
+  body.append(cur);
 
   const q = document.createElement("div");
   q.className = "quick";
-  const g = document.createElement("button");
-  g.textContent = "Ground";
-  g.addEventListener("click", () => setItemHeights(selection, 0));
-  q.append(g);
-  cfg.layers.forEach((l) => {
+  cfg.layers.forEach((l, i) => {
     if (!isConfigured(l)) return;
     const b = document.createElement("button");
-    b.textContent = `${l.label} (${fmtH(l.heightCells)})`;
+    b.textContent = l.label;
+    b.title = `Stand on ${l.label}, at ${fmtH(l.heightCells)}.`;
+    if (!mixed && heights[0] === l.heightCells) b.classList.add("on");
     b.addEventListener("click", () => setItemHeights(selection, l.heightCells));
     q.append(b);
   });
   body.append(q);
 
-  /* The second, different question: not "how high is it" but "which
-   * floor is it part of". Only worth offering once there is a layer to
-   * belong to. */
-  const configured = cfg.layers.filter(isConfigured);
-  if (!configured.length) return;
-
+  /* The second, different question: not "which floor is it standing on"
+   * but "is it PART of that floor" -- artwork is, a token standing on it
+   * is not, which is why one disappears with the floor and the other
+   * does not. */
   const note = document.createElement("p");
   note.className = "note";
-  note.textContent = "Belongs to a floor - hidden when that floor is "
-    + "switched off. This is how a floor's artwork swaps by itself: bind "
-    + "each floor's map image to its layer.";
+  note.textContent = "Part of a floor: hidden when that floor is switched "
+    + "off. Floor artwork is; a token standing on a floor is not.";
   body.append(note);
 
   const members = [...new Set(selItems.map(itemLayerMember))];
   const current = members.length === 1 ? members[0] : undefined;
-
   const m = document.createElement("div");
   m.className = "quick";
   const none = document.createElement("button");
-  none.textContent = "Not a floor";
+  none.textContent = "Not part of a floor";
   if (current === null) none.classList.add("on");
   none.addEventListener("click", () => setItemLayer(selection, null));
   m.append(none);
@@ -2094,8 +2090,7 @@ function renderSelection() {
     if (!isConfigured(l)) return;
     const b = document.createElement("button");
     b.textContent = l.label;
-    b.title = `Part of ${l.label}: hidden when that layer is off, and `
-      + `placed at ${fmtH(l.heightCells)}`;
+    b.title = `Part of ${l.label}: hidden when that floor is off.`;
     if (current === i) b.classList.add("on");
     b.addEventListener("click", () => setItemLayer(selection, i));
     m.append(b);

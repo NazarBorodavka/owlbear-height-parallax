@@ -163,11 +163,19 @@ check("the token tracker's keys are still intact",
 /* --- HANDOFF 6.6 / 4.1: item heights, and nothing else ------------ */
 mock.setSelection(["item-a"]);
 await tick();
-const quick = $$("#selBody .quick button");
-check("the selection offers Ground plus every configured layer",
-      quick.length >= 2 && quick[0].textContent === "Ground",
-      quick.map((b) => b.textContent).join(" | "));
-quick[1].click();                       // the configured 3-cell layer
+/* Floors only: no free-height stepper and no separate "Ground" button.
+ * A height matching no floor cannot be toggled with the layer strip, so
+ * it is a trap rather than a feature, and "ground" is the floor at
+ * zero. The first row is which floor the item STANDS on; the second is
+ * which floor it is PART of. */
+const rows = $$("#selBody .quick");
+check("the selection offers a button per configured floor, and no Ground",
+      rows.length === 2 && rows[0].querySelectorAll("button").length === 1
+      && !$$("#selBody button").some((b) => b.textContent === "Ground"),
+      $$("#selBody button").map((b) => b.textContent).join(" | "));
+check("and no free-height stepper",
+      $$("#selBody input[type=number]").length === 0);
+rows[0].querySelector("button").click();   // the configured 3-cell floor
 await tick();
 const item = mock.store.items.get("item-a");
 check("the item's height is stored under our key", item.metadata[HEIGHT_KEY] === 3,
@@ -189,49 +197,59 @@ check("the token tracker's own item fields are untouched",
 check("an item at the layer's own height is visible, not hidden by it",
       item.visible === true, "6.3's strict > : standing ON the roof");
 
-quick[0].click();                       // back to Ground
-await tick();
-check("ground level removes the key rather than storing a zero",
-      !(HEIGHT_KEY in mock.store.items.get("item-a").metadata),
-      JSON.stringify(mock.store.items.get("item-a").metadata));
+
 
 /* --- Phase 2: the visibility rule in a live scene ------------------ */
 const it = (id) => mock.store.items.get(id);
-check("an item below an enabled layer is hidden", it("item-a").visible === false);
+/* item-a now stands ON the floor, so it is not hidden BY it -- 6.3's
+ * strict >. A token at ground level is what the rule hides. */
+mock.seedItem(mkItem("ground-token", "Goblin on the ground"));
+await OBR.scene.items.updateItems([], () => {});
+await waitFor("the ground-level token to be hidden",
+  () => it("ground-token").visible === false);
+check("an item below an enabled layer is hidden", it("ground-token").visible === false);
 check("and it is marked as ours, so it can be given back",
-      it("item-a").metadata[HIDDEN_KEY] === true);
+      it("ground-token").metadata[HIDDEN_KEY] === true);
+check("while one standing ON that floor is not hidden by it",
+      it("item-a").visible === true, "6.3's strict >");
 check("the base map is never hidden by a roof", it("item-map").visible === true);
 check("an item the GM hid is left alone and never marked",
       it("item-manual").visible === false && !(HIDDEN_KEY in it("item-manual").metadata));
 
 strip()[0].click();                     // switch the layer off
-await tick();
-check("switching the layer off gives the item back", it("item-a").visible === true);
-check("and clears the mark", !(HIDDEN_KEY in it("item-a").metadata));
+await waitFor("the hidden token to come back",
+  () => it("ground-token").visible === true);
+check("switching the layer off gives the item back",
+      it("ground-token").visible === true);
+check("and clears the mark", !(HIDDEN_KEY in it("ground-token").metadata));
 check("the GM's own hidden item stays hidden through all of it",
       it("item-manual").visible === false);
 
 strip()[0].click();                     // and on again
-await tick();
-check("switching it back on hides the item again", it("item-a").visible === false);
+await waitFor("it to be hidden again",
+  () => it("ground-token").visible === false);
+check("switching it back on hides the item again",
+      it("ground-token").visible === false);
 
 /* A position write, exactly as the token tracker would make it: it must
  * cost nothing. HANDOFF 4.3. */
 const writesBeforeMove = spy.metadataWrites.length;
-const moved = JSON.parse(JSON.stringify(it("item-a")));
+const moved = JSON.parse(JSON.stringify(it("ground-token")));
 moved.position = { x: 777, y: 888 };
-mock.store.items.set("item-a", moved);
+mock.store.items.set("ground-token", moved);
 await OBR.scene.items.updateItems([], () => {});   // fire onChange with no diff
 await tick();
 check("a position change triggers no scene write",
       spy.metadataWrites.length === writesBeforeMove);
-check("and does not disturb the item's visibility", it("item-a").visible === false);
+check("and does not disturb the item's visibility",
+      it("ground-token").visible === false);
 
 /* The escape hatch. */
 [...document.querySelectorAll("#layerBody button")]
   .find((b) => b.textContent === "Show everything").click();
 await tick();
-check("'Show everything' restores what we hid", it("item-a").visible === true);
+check("'Show everything' restores what we hid",
+      it("ground-token").visible === true);
 check("'Show everything' switches every layer off",
       normaliseConfig(mock.store.metadata[CONFIG_KEY]).layers.every((l) => !l.enabled));
 check("'Show everything' still leaves the GM's own hidden item alone",
@@ -260,9 +278,9 @@ for (const [id, slot] of [["art-ground", 0], ["art-upper", 1]]) {
   // Two .quick rows: heights first, then membership. The membership one
   // is what binds the artwork to the floor.
   const target = await waitFor(`the bind button for ${id}`, () => {
-    const rows = [...document.querySelectorAll("#selBody .quick")];
-    if (rows.length < 2) return null;
-    return [...rows[1].querySelectorAll("button")]
+    const r = [...document.querySelectorAll("#selBody .quick")];
+    if (r.length < 2) return null;
+    return [...r[1].querySelectorAll("button")]
       .find((b) => b.textContent === (slot === 0 ? "Ground floor" : "Floor 1"));
   });
   target.click();
@@ -333,8 +351,9 @@ check("where it really belongs is remembered on the item",
 /* HANDOFF 4.1: this is the only thing in the extension that writes
  * item.position, and it may only ever touch artwork it placed itself. */
 check("nothing the token tracker owns is moved",
-      itemById("item-a").position.x === 777 && itemById("item-a").position.y === 888,
-      JSON.stringify(itemById("item-a").position));
+      itemById("ground-token").position.x === 777
+      && itemById("ground-token").position.y === 888,
+      JSON.stringify(itemById("ground-token").position));
 
 // Panning moves the nadir, so the floors move against each other.
 const wasX = upper.position.x;
@@ -838,10 +857,17 @@ const FOG_GEN = "com.candlewickstudio.heightlayers/generatedFog";
 const fogPaths = () => [...mock.store.items.values()]
   .filter((i) => i.metadata[FOG_GEN]);
 
-document.getElementById("importDetails").open = true;
-const fogBtn = await waitFor("the fog button",
-  () => importButtons().find((b) => /Fog the building only/.test(b.textContent)));
-fogBtn.click();
+/* Fog is a switch, not a button: the shape changes with the floor, so a
+ * button would be one you had to remember to press. */
+// Re-queried each time: the section re-renders on every change, so a
+// node held across one is detached and clicking it does nothing.
+const fogSwitch = () => {
+  const fb = document.getElementById("fogBody");
+  const lab = fb && [...fb.querySelectorAll("label")]
+    .find((l) => /Fog the building/.test(l.textContent));
+  return lab && lab.querySelector("input");
+};
+(await waitFor("the building-fog switch", fogSwitch)).click();
 await waitFor("the fog to be generated", () => fogPaths().length > 0);
 const fp = fogPaths()[0];
 check("fog is generated as a plain path on the fog layer",
@@ -852,8 +878,7 @@ check("it traces the building, not the whole map",
       && fp.commands[0][0] === 0,
       JSON.stringify(fp.commands && fp.commands.slice(0, 2)));
 /* `filled` decides which side is fogged: with the map filled, paths are
- * the holes already explored. Clearing it makes the paths BE the fog,
- * which is what "only the rooms" needs. */
+ * the holes already explored. Clearing it makes the paths BE the fog. */
 check("and fog fill is turned off, so only what is drawn is fogged",
       mock.store.fogFilled === false, String(mock.store.fogFilled));
 
@@ -861,12 +886,15 @@ const handDrawn = { ...mkItem("my-fog", "Fog Path", { layer: "FOG" }), type: "PA
 mock.seedItem(handDrawn);
 await OBR.scene.items.updateItems([], () => {});
 await tick();
-const clearBtn = await waitFor("the clear button",
-  () => importButtons().find((b) => b.textContent === "Clear it"));
-clearBtn.click();
+(await waitFor("the switch again", () => {
+  const i = fogSwitch();
+  return i && i.checked ? i : null;
+})).click();
 await waitFor("the generated fog to be removed", () => fogPaths().length === 0);
-check("clearing removes what was generated and leaves hand-drawn fog alone",
+check("switching it off removes what it made and leaves hand-drawn fog alone",
       !!itemById("my-fog"), "hand-drawn fog must survive");
+check("and puts the scene's fog fill back as it was",
+      mock.store.fogFilled === false, String(mock.store.fogFilled));
 
 /* --- the fog colour follows the floor ------------------------------ */
 /* Owlbear's fog is a single colour -- FogStyle is {color, strokeWidth},

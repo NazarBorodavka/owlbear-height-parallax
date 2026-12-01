@@ -90,3 +90,15 @@ test("nothing to work from yields nothing, not a crash", () => {
   assert.equal(builtArea([], 150), null);
   assert.equal(builtArea(box(0, 0, 100, 100), 0), null);
 });
+
+test("the outline is centred on the walls, not half a sample off them", () => {
+  /* A sample at index x is CENTRED on minX + x*res, so tracing its
+   * corners as x..x+1 drew every outline half a sample right and down --
+   * visible on the map as fog offset from the building. */
+  const [poly] = footprintPolygons(box(600, 600, 1200, 1200), 150);
+  const xs = poly.map((p) => p.x), ys = poly.map((p) => p.y);
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+  const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+  assert.ok(Math.abs(cx - 900) < 1, `centre x ${cx}, walls centre 900`);
+  assert.ok(Math.abs(cy - 900) < 1, `centre y ${cy}, walls centre 900`);
+});

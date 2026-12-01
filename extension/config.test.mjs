@@ -32,7 +32,7 @@ test("garbage of every shape still yields a usable config", () => {
     for (const l of c.layers) {
       assert.equal(typeof l.enabled, "boolean");
       assert.ok(l.heightCells === null || typeof l.heightCells === "number");
-      assert.ok(Array.isArray(l.wallItemIds));
+      assert.ok(Array.isArray(l.geometry));
     }
   }
 });
@@ -236,6 +236,9 @@ test("a malformed rect is ignored, not propagated", () => {
 });
 
 test("an older config keeps the arrangement it already had", () => {
+  // `useTrackerExtensionRect` was how this was expressed before `source`
+  // existed. It is no longer written, only read, so an old scene still
+  // opens with the arrangement it had.
   // Opening a scene written before `source` existed must not move its
   // parallax centre.
   assert.equal(normaliseConfig({ projector: { useTrackerExtensionRect: true } })

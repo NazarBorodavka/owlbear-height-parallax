@@ -118,15 +118,11 @@ export const PROJECTOR_SOURCES = ["synced", "viewport", "manual"];
  */
 export const FOG_SYSTEMS = ["smoke", "fog", "both"];
 
-const DEFAULT_TINTS = ["#8899aa", "#99aa88", "#aa8899", "#aa9988", "#8899cc"];
-
 export function defaultLayer(i) {
   return {
     enabled: true,
     heightCells: null,          // null = this slot is unused
     hidesBelow: true,           // HANDOFF 6.3
-    blocksVisionBelow: true,    // HANDOFF 6.7
-    wallItemIds: [],
     /* The geometry of this floor's walls, doors and windows, so they can
      * be DELETED when the floor is not being shown and rebuilt when it
      * is. Hiding them is not enough: Owlbear shows hidden items to the
@@ -136,14 +132,12 @@ export function defaultLayer(i) {
      * x1,y1, ...]. A real floor is a dozen two-point segments. */
     geometry: [],
     label: `Layer ${i + 1}`,
-    tint: DEFAULT_TINTS[i % DEFAULT_TINTS.length],
     /* The fog colour to use while this floor is the one being shown --
      * earth for a cellar, slate for a roofed storey. Owlbear's fog is a
      * single colour with no texture (FogStyle is {color, strokeWidth}),
      * so this is as close to "the fog looks like earth" as its own fog
      * can get. Null means leave the scene's fog colour alone. */
     fogColor: null,
-    opacity: 0,
     /* The name an import gave this floor's artwork, so the image can be
      * found and bound again later without the GM having to remember
      * which picture was which floor. Null for a layer that did not come
@@ -166,12 +160,18 @@ export function defaultConfig() {
      * as a window from the file. Switch this off and every portal is
      * imported as a door, which is the old behaviour. */
     windowsFromOpenPortals: true,
+    /* Fog that covers the floor being shown and leaves the outdoors
+     * clear, regenerated whenever the floor changes. Off by default: it
+     * turns the scene's fog fill off, which is not a change to make
+     * without being asked. */
+    buildingFog: false,
+    /* What `filled` was before buildingFog took it over, so switching it
+     * off puts the scene back rather than guessing. */
+    fogFilledBefore: null,
     projector: {
       // A projector client following this view through Sync View is the
       // arrangement this project actually uses.
       source: "synced",
-      useTrackerExtensionRect: true,   // legacy; kept so an older scene
-                                       // still migrates cleanly
       manualRect: null,
       /* The pinhole the illusion is drawn for. DECIDED: the projector
        * itself, at the centre of its own projected rectangle -- so the
@@ -236,27 +236,20 @@ function normaliseRect(r) {
 function normaliseLayer(raw, i) {
   const d = defaultLayer(i);
   if (!raw || typeof raw !== "object") return d;
-  const { enabled, heightCells, hidesBelow, blocksVisionBelow,
-          wallItemIds, geometry, label, tint, opacity, artworkName,
+  const { enabled, heightCells, hidesBelow, geometry, label, artworkName,
           fogColor, ...rest } = raw;
-  const op = num(opacity);
   return {
     ...rest,                                   // forward compatibility
     enabled: bool(enabled, d.enabled),
     heightCells: snapHeight(heightCells),
     hidesBelow: bool(hidesBelow, d.hidesBelow),
-    blocksVisionBelow: bool(blocksVisionBelow, d.blocksVisionBelow),
-    wallItemIds: Array.isArray(wallItemIds)
-      ? wallItemIds.filter((id) => typeof id === "string") : [],
     geometry: Array.isArray(geometry)
       ? geometry.filter((g) => g && typeof g.kind === "string"
           && Array.isArray(g.p) && g.p.length >= 4
           && g.p.every((n) => Number.isFinite(n)))
       : [],
     label: typeof label === "string" && label.trim() ? label : d.label,
-    tint: typeof tint === "string" && HEX.test(tint) ? tint : d.tint,
     fogColor: typeof fogColor === "string" && HEX.test(fogColor) ? fogColor : null,
-    opacity: op === null ? d.opacity : Math.min(1, Math.max(0, op)),
     artworkName: typeof artworkName === "string" && artworkName ? artworkName : null,
   };
 }
@@ -265,7 +258,7 @@ export function normaliseConfig(raw) {
   const d = defaultConfig();
   if (!raw || typeof raw !== "object") return d;
   const { version, projector, layers, fogSystem, parallax,
-          windowsFromOpenPortals, ...rest } = raw;
+          windowsFromOpenPortals, buildingFog, fogFilledBefore, ...rest } = raw;
   const p = (projector && typeof projector === "object") ? projector : {};
   const { source, useTrackerExtensionRect, manualRect, heightCm, cellMm,
           ...prest } = p;
@@ -295,10 +288,11 @@ export function normaliseConfig(raw) {
     fogSystem: FOG_SYSTEMS.includes(fogSystem) ? fogSystem : d.fogSystem,
     parallax: bool(parallax, d.parallax),
     windowsFromOpenPortals: bool(windowsFromOpenPortals, d.windowsFromOpenPortals),
+    buildingFog: bool(buildingFog, d.buildingFog),
+    fogFilledBefore: typeof fogFilledBefore === "boolean" ? fogFilledBefore : null,
     projector: {
       ...prest,
       source: src,
-      useTrackerExtensionRect: bool(useTrackerExtensionRect, true),
       manualRect: normaliseRect(manualRect),
       heightCm: hCm !== null && hCm > 0 ? hCm : d.projector.heightCm,
       cellMm: cMm !== null && cMm > 0 ? cMm : d.projector.cellMm,
