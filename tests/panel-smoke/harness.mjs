@@ -464,9 +464,15 @@ const SMOKE = "com.battle-system.smoke";
 check("walls are Smoke vision lines by default",
       ofKind("wall").every((w) => w.type === "CURVE" && w.layer === "POINTER"
         && w.metadata[`${SMOKE}/isVisionLine`] === true
-        && w.metadata[`${SMOKE}/blocking`] === true
+        && typeof w.metadata[`${SMOKE}/blocking`] === "boolean"
         && w.metadata[`${SMOKE}/doubleSided`] === true),
       JSON.stringify(ofKind("wall")[0] && ofKind("wall")[0].metadata));
+/* `blocks` is the wall's intent; the live `blocking` flag follows
+ * whichever floor is currently being shown, so only the intent is fixed
+ * at import time. */
+check("and each records that it is meant to block",
+      ofKind("wall").every((w) => w.metadata[WALL_KEY].blocks === true),
+      ofKind("wall").map((w) => w.metadata[WALL_KEY].blocks).join(","));
 check("and they are invisible and locked, as Smoke's own lines are",
       ofKind("wall").every((w) => w.visible === false && w.locked === true));
 check("their segments are straight, not smoothed",
@@ -475,8 +481,9 @@ check("doors are vision lines flagged as doors",
       ofKind("door").every((d) => d.type === "CURVE"
         && d.metadata[`${SMOKE}/isDoor`] === true),
       JSON.stringify(ofKind("door")[0] && ofKind("door")[0].metadata));
-check("a closed door blocks; Smoke decides passage with that flag",
-      ofKind("door").every((d) => d.metadata[`${SMOKE}/blocking`] === true));
+check("a closed door is imported meaning to block",
+      ofKind("door").every((d) => d.metadata[WALL_KEY].blocks === true),
+      ofKind("door").map((d) => d.metadata[WALL_KEY].blocks).join(","));
 check("lights are invisible circles carrying their radius",
       ofKind("light").every((l) => l.type === "SHAPE" && l.fillOpacity === 0
         && l.metadata["rodeo.owlbear.dynamic-fog/light"].attenuationRadius > 0),
@@ -666,6 +673,39 @@ check("the inspector dumps every metadata key on the selection",
       && inspected.includes('"type": "IMAGE"'), inspected.slice(0, 120));
 mock.setSelection([]);
 
+
+/* --- only the visible floor's walls block sight -------------------- */
+/* An import creates every floor's walls at once. Nothing was switching
+ * them, so on the ground floor you were blocked by the storey above as
+ * well as your own -- Smoke's vision lines live on the POINTER layer,
+ * which the visibility rule deliberately leaves alone, and they cannot
+ * be switched with `visible` because Smoke makes its own invisible. */
+const BLOCKING = "com.battle-system.smoke/blocking";
+const wallsOf = (slot) => [...mock.store.items.values()].filter((i) =>
+  i.metadata[WALL_KEY] && i.metadata[WALL_KEY].layer === slot
+  && i.metadata[WALL_KEY].kind !== "light");
+const blockingOn = (slot) => wallsOf(slot).map((w) => w.metadata[BLOCKING]);
+
+await saveCfg((c) => {
+  [0, 2.5, 5].forEach((h, i) => { c.layers[i].heightCells = h; c.layers[i].enabled = true; });
+});
+await waitFor("the walls to follow the top floor",
+  () => wallsOf(0).length && blockingOn(0).every((b) => b === false));
+check("walls below the floor being shown stop blocking",
+      blockingOn(0).every((b) => b === false), blockingOn(0).join(","));
+
+// Switch the top two floors off: the ground floor becomes the one shown.
+await saveCfg((c) => { c.layers[1].enabled = false; c.layers[2].enabled = false; });
+await waitFor("the ground floor's walls to come back",
+  () => blockingOn(0).some((b) => b === true));
+check("the floor you are looking at is the one that blocks",
+      blockingOn(0).filter((b) => b === true).length > 0, blockingOn(0).join(","));
+check("and a door imported open still does not block",
+      wallsOf(0).filter((w) => w.metadata[WALL_KEY].kind === "door")
+        .every((w) => w.metadata[BLOCKING] === w.metadata[WALL_KEY].blocks),
+      "an open door must not block just because its floor is up");
+await saveCfg((c) => { c.layers[1].enabled = true; c.layers[2].enabled = true; });
+await tick();
 
 /* --- mapping the layers onto Smoke's elevation depths ------------- */
 /* Smoke keeps elevation as polygon regions in its OWN scene metadata,

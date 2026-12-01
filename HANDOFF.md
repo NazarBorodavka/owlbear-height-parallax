@@ -566,6 +566,18 @@ the user rather than quietly scoping it down:
   made. If Smoke changes its format, imported walls stop being seen by
   it; they do not corrupt anything.
 
+  **Per-floor vision (2026-12-01).** An import creates every floor's
+  walls at once, and they all blocked at once — so on the ground floor
+  you were blocked by the storey above as well as your own. They cannot
+  be switched with `visible`, because Smoke creates its own vision lines
+  invisible, so visibility is plainly not what it reads. The flag that
+  decides is its own `blocking`, set on items this extension created, and
+  `extension/smoke.mjs` now drives it from the layer strip: the tallest
+  enabled layer is the floor being shown, and only its walls block. The
+  wall's *intent* (a wall blocks; a door imported open does not) is kept
+  separately in this extension's own stamp, so toggling is reversible and
+  an open door never becomes a wall.
+
   **Its elevation system, also read rather than guessed.** It is NOT on
   the vision lines — those carry only the four flags above, on all 48 of
   them. It is a single key in SCENE metadata:

@@ -138,9 +138,10 @@ Everything is operated from the laptop — the projector client has no
 usable UI, and it does not need one: layer visibility and (later) the
 parallax effect are scene state, so they reach the table on their own.
 
-**What is deliberately not there yet:** no parallax. The 3D effect lives
-only in the Phase 0 spike until Phase 0 has been validated on real
-hardware — see below. Lights are parsed from a DA import but not created
+**There is no parallax in the extension.** None at all — the 3D effect
+exists only in the Phase 0 spike, and stays there until Phase 0 has been
+validated on real hardware (see below). Panning the viewport will not
+move anything, because nothing is drawing it. That is Phase 4. Lights are parsed from a DA import but not created
 yet (Phase 5). Walls are native Owlbear walls, so they do something only
 for a vision system that reads those.
 
@@ -284,6 +285,11 @@ off vision lines Smoke itself created, using the panel's **Inspect
 selection** pane. A vision line is an invisible, locked `CURVE` on the
 `POINTER` layer carrying `com.battle-system.smoke/*` flags, with
 `blocking` deciding passage — so an open door imports open.
+
+**Only the floor you are looking at blocks sight.** An import creates
+every floor's walls, and the extension switches them with the layer
+strip: the tallest layer that is switched on is the floor being shown,
+and its walls are the ones that block. A door imported open stays open.
 
 Two things to know when using Smoke:
 

@@ -39,12 +39,13 @@ import {
 import {
   planVisibility, itemsHiddenByUs, applyHide, applyShow, relevantSignature,
 } from "./visibility.mjs";
+
 import {
   parseUvtt, toScene, planImport, imageMime, UvttError,
 } from "./uvtt.mjs";
 import {
   SMOKE_ELEVATION_KEY, SMOKE_BACKUP_KEY, regionsForLayers, readRegions,
-  mergeRegions, depthForSlot,
+  mergeRegions, depthForSlot, activeFloorSlot, planWallActivation,
 } from "./smoke.mjs";
 
 /* Replaced with a content hash by tools/build-manifest.mjs, and shown in
@@ -122,9 +123,10 @@ function adoptMetadata(meta) {
   trackerRect = (meta && meta[TRACKER_RECT_KEY]) || null;
   renderAll();
   // A layer toggle arriving from this panel or from another client means
-  // the rule's inputs changed, so the scene has to be brought back in
-  // line with it.
+  // the rules' inputs changed, so the scene has to be brought back in
+  // line with them.
   void syncVisibility();
+  void syncWallActivation();
 }
 
 /* The scene rectangle this client is currently showing.
@@ -249,6 +251,45 @@ async function syncVisibility() {
   }
 }
 
+/* Only the floor you are looking at should block sight.
+ *
+ * Runs alongside the visibility rule and under the same conditions: the
+ * GM's client only, and only when something actually differs, so the
+ * tracker's constant position writes cost nothing here either.
+ */
+let applyingWalls = false;
+
+async function syncWallActivation() {
+  // Its own guard, not the visibility one: the two run from the same
+  // events, and sharing a flag meant whichever started second did
+  // nothing and had to wait for another event to come round.
+  if (!mayWriteVisibility() || applyingWalls) return;
+  const updates = planWallActivation(cfg, allItems, {
+    wallKey: WALL_KEY, blockingKey: SMOKE_KEYS.blocking,
+  });
+  if (!updates.length) return;
+  const want = new Map(updates.map((u) => [u.id, u]));
+  applyingWalls = true;
+  try {
+    await OBR.scene.items.updateItems([...want.keys()], (items) => {
+      for (const it of items) {
+        const u = want.get(it.id);
+        it.metadata[SMOKE_KEYS.blocking] = u.blocking;
+        // Write the intent down the first time, so a later toggle has
+        // something to restore to.
+        const stamp = it.metadata[WALL_KEY];
+        if (stamp && typeof stamp.blocks !== "boolean") {
+          it.metadata[WALL_KEY] = { ...stamp, blocks: u.intent };
+        }
+      }
+    });
+  } catch (e) {
+    setStatus(`Could not update which walls block: ${describeError(e)}`, "bad");
+  } finally {
+    applyingWalls = false;
+  }
+}
+
 /* The hot path. The token tracker rewrites positions continuously on the
  * projector machine, so this fires there many times a second; a
  * position-only change produces an identical signature and costs one
@@ -259,6 +300,7 @@ function onItemsChanged(items) {
   if (sig === lastSignature) return;
   lastSignature = sig;
   void syncVisibility();
+  void syncWallActivation();
   renderSelection();
 }
 
@@ -339,6 +381,12 @@ async function setItemLayer(ids, slot) {
         const h = cfg.layers[slot].heightCells;
         if (h) it.metadata[HEIGHT_KEY] = h;
         else delete it.metadata[HEIGHT_KEY];
+        // Binding a floor's artwork by hand should stack it correctly
+        // too, not only make it hide and show.
+        if (it.layer === "MAP") {
+          it.zIndex = ARTWORK_Z_BASE + slot;
+          it.disableAutoZIndex = true;
+        }
       }
     });
     setStatus(slot === null
@@ -956,6 +1004,10 @@ function floorImageFile(f) {
  * upload, pick, place, bind. The GM never drags a file or lines anything
  * up by hand.
  */
+/* Comfortably above anything already on the map layer, and ordered by
+ * floor within itself. */
+const ARTWORK_Z_BASE = 1000;
+
 const artworkFloors = () => importedFloors.filter((f) => f.doc && f.doc.image);
 
 function artworkFiles() {
@@ -1059,15 +1111,23 @@ async function placePickedArtwork(picked) {
   const slots = [];
   for (const d of picked) {
     const slot = byName.has(d.name) ? byName.get(d.name) : null;
-    items.push(
-      buildImage(d.image, d.grid)
-        .name(d.name)
-        // Every floor sits at the same corner as the walls, which is what
-        // makes them line up without anyone dragging anything.
-        .position({ x: place.offset.x, y: place.offset.y })
-        .layer("MAP")
-        .locked(true)
-        .build());
+    const b = buildImage(d.image, d.grid)
+      .name(d.name)
+      // Every floor sits at the same corner as the walls, which is what
+      // makes them line up without anyone dragging anything.
+      .position({ x: place.offset.x, y: place.offset.y })
+      .layer("MAP")
+      .locked(true);
+    if (slot !== null) {
+      /* Stack them in floor order and keep them there. Without this the
+       * floors get whatever z-order they happen to be created in, and
+       * with several opaque images at the same spot the one meant to be
+       * on top may not be -- which reads as the artwork looking faint or
+       * wrong rather than as a z-order problem. The base lifts them
+       * clear of a backdrop placed earlier. */
+      b.zIndex(ARTWORK_Z_BASE + slot).disableAutoZIndex(true);
+    }
+    items.push(b.build());
     slots.push(slot);
   }
   try {
@@ -1155,7 +1215,8 @@ async function runImport() {
     const wantFog = cfg.fogSystem === "fog" || cfg.fogSystem === "both";
     floors.forEach((f, slot) => {
       const s = toScene(f.doc, { dpi: target.dpi, offset: target.offset });
-      const stamp = (kind) => ({ [WALL_KEY]: { layer: slot, source: f.name, kind } });
+      const stamp = (kind, extra) =>
+        ({ [WALL_KEY]: { layer: slot, source: f.name, kind, ...extra } });
       /* Everything is attached to the map, so the walls travel with it if
        * the GM nudges or re-places the image. VISIBLE is disabled because
        * which floor is showing is this extension's decision (6.3), not
@@ -1176,7 +1237,10 @@ async function runImport() {
           .layer("POINTER")
           .name(isDoor ? "Vision Line (Door)" : "Vision Line (Line)")
           .metadata({
-            ...stamp(kind),
+            // `blocks` is the wall's INTENT -- a wall blocks, a door
+            // imported open does not -- kept separately from whether it
+            // is live right now, which follows the floor being shown.
+            ...stamp(kind, { blocks: blocking }),
             [SMOKE_KEYS.visionLine]: true,
             [SMOKE_KEYS.blocking]: blocking,
             [SMOKE_KEYS.doubleSided]: true,

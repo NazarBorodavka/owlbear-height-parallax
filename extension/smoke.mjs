@@ -86,3 +86,58 @@ export function mergeRegions(existing, added) {
   const seen = new Set(existing.map(key));
   return [...existing, ...added.filter((r) => !seen.has(key(r)))];
 }
+
+/* ------------------------------------------------------------------ */
+/* Which floor's walls are live                                        */
+/* ------------------------------------------------------------------ */
+/* An import creates every floor's walls at once, and they all block
+ * sight at once -- so standing on the ground floor you are blocked by
+ * the walls of the storey above as well as your own. Nothing was
+ * switching them, because Smoke's vision lines sit on the POINTER layer
+ * and the visibility rule in visibility.mjs deliberately leaves that
+ * alone.
+ *
+ * They cannot be switched with `visible` either: Smoke's own lines are
+ * created invisible, so visibility is plainly not how it decides what
+ * blocks. The flag that decides is its own `blocking`, and these are our
+ * items, so setting it on them is ordinary housekeeping rather than
+ * reaching into someone else's data.
+ */
+
+/* The floor being shown: the tallest layer that is switched on. That is
+ * the same rule that decides which floor's ARTWORK is visible, so the
+ * walls that block are always the walls of the floor you can see. */
+export function activeFloorSlot(layers) {
+  let best = null;
+  layers.forEach((l, slot) => {
+    if (!l || l.heightCells === null || !l.enabled) return;
+    if (best === null || l.heightCells > layers[best].heightCells) best = slot;
+  });
+  return best;
+}
+
+/* What each imported wall's `blocking` should be, and what to write.
+ *
+ * `blocks` on our own stamp is the wall's intent -- true for a wall,
+ * false for a door that was imported open -- as opposed to whether it is
+ * live right now. An import written before that field existed has no
+ * intent recorded, so the first pass takes the wall's current state as
+ * its intent and writes it down; that is correct precisely because
+ * nothing has toggled it yet.
+ */
+export function planWallActivation(cfg, items, { wallKey, blockingKey }) {
+  const active = activeFloorSlot(cfg.layers);
+  const updates = [];
+  for (const it of items) {
+    const stamp = it.metadata && it.metadata[wallKey];
+    if (!stamp || stamp.kind === "light") continue;       // lights follow the
+    const current = it.metadata[blockingKey];             // ordinary rule
+    if (typeof current !== "boolean") continue;           // not a Smoke line
+    const intent = typeof stamp.blocks === "boolean" ? stamp.blocks : current;
+    const want = stamp.layer === active && intent;
+    const needsIntent = typeof stamp.blocks !== "boolean";
+    if (current === want && !needsIntent) continue;
+    updates.push({ id: it.id, blocking: want, intent });
+  }
+  return updates;
+}

@@ -81,3 +81,83 @@ test("the backup lives in this extension's namespace, not Smoke's", () => {
   assert.ok(SMOKE_BACKUP_KEY.startsWith("com.candlewickstudio.heightlayers/"));
   assert.notEqual(SMOKE_BACKUP_KEY, SMOKE_ELEVATION_KEY);
 });
+
+/* ------------------------------------------------------------------ */
+/* Which floor's walls are live                                        */
+/* ------------------------------------------------------------------ */
+import { activeFloorSlot, planWallActivation } from "./smoke.mjs";
+
+const WALL_KEY = "com.candlewickstudio.heightlayers/importedWall";
+const BLOCK = "com.battle-system.smoke/blocking";
+const line = (id, slot, kind, blocking, blocks) => ({
+  id, metadata: {
+    [WALL_KEY]: { layer: slot, kind, ...(blocks === undefined ? {} : { blocks }) },
+    [BLOCK]: blocking,
+  },
+});
+const building = (...enabled) => {
+  const c = defaultConfig();
+  [0, 2.5, 5].forEach((h, i) => {
+    c.layers[i].heightCells = h;
+    c.layers[i].enabled = enabled[i] !== false;
+  });
+  return c;
+};
+
+test("the floor being shown is the tallest one switched on", () => {
+  assert.equal(activeFloorSlot(building().layers), 2);
+  assert.equal(activeFloorSlot(building(true, true, false).layers), 1);
+  assert.equal(activeFloorSlot(building(true, false, false).layers), 0);
+  assert.equal(activeFloorSlot(building(false, false, false).layers), null);
+  assert.equal(activeFloorSlot(defaultConfig().layers), null, "no layers at all");
+});
+
+test("only the visible floor's walls block sight", () => {
+  /* The bug this fixes: an import creates every floor's walls at once
+   * and they all blocked at once, so on the ground floor you were
+   * blocked by the storey above as well as your own. */
+  const items = [line("g", 0, "wall", true, true), line("f1", 1, "wall", true, true),
+                 line("f2", 2, "wall", true, true)];
+  const u = planWallActivation(building(), items, { wallKey: WALL_KEY, blockingKey: BLOCK });
+  assert.deepEqual(u.map((x) => [x.id, x.blocking]), [["g", false], ["f1", false]],
+                   "the top floor is already right, the two below are not");
+});
+
+test("a door imported open stays open when its floor comes up", () => {
+  const items = [line("door", 2, "door", false, false),
+                 line("wall", 2, "wall", true, true)];
+  assert.deepEqual(
+    planWallActivation(building(), items, { wallKey: WALL_KEY, blockingKey: BLOCK }),
+    [], "floor 2 is showing and both are already correct");
+  // And when it is not showing, the open door does not suddenly block.
+  const u = planWallActivation(building(true, true, false), items,
+                               { wallKey: WALL_KEY, blockingKey: BLOCK });
+  assert.deepEqual(u.filter((x) => x.id === "door").map((x) => x.blocking), []);
+});
+
+test("an import made before `blocks` existed records its intent once", () => {
+  // Nothing has toggled it yet, so its current state IS its intent.
+  const items = [line("old", 2, "door", false, undefined)];
+  const [u] = planWallActivation(building(), items,
+                                 { wallKey: WALL_KEY, blockingKey: BLOCK });
+  assert.equal(u.intent, false, "an open door is remembered as not blocking");
+  assert.equal(u.blocking, false);
+});
+
+test("lights and foreign items are left alone", () => {
+  const items = [
+    line("light", 0, "light", true, true),
+    { id: "someone-elses", metadata: { [BLOCK]: true } },
+    { id: "ours-but-not-smoke", metadata: { [WALL_KEY]: { layer: 0, kind: "wall" } } },
+  ];
+  assert.deepEqual(
+    planWallActivation(building(), items, { wallKey: WALL_KEY, blockingKey: BLOCK }),
+    [], "lights follow the ordinary visibility rule, not this one");
+});
+
+test("nothing is written when the scene already matches", () => {
+  const items = [line("g", 0, "wall", false, true), line("f2", 2, "wall", true, true)];
+  assert.deepEqual(
+    planWallActivation(building(), items, { wallKey: WALL_KEY, blockingKey: BLOCK }),
+    []);
+});
