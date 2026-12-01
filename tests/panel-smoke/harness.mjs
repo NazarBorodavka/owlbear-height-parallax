@@ -63,6 +63,7 @@ async function saveCfg(mutate) {
   await OBR.scene.setMetadata({ [CONFIG_KEY]: cur });
   await tick();
 }
+const itemById = (id) => mock.store.items.get(id);
 const importBody = () => document.getElementById("importBody");
 const placedBoundSlot = () => {
   const it = [...mock.store.items.values()]
@@ -306,7 +307,6 @@ check("an unbound map image is never hidden",
  * raymarches. The mock's view is 1600x900 at scale 2 from scene
  * (400,300), so its middle is scene (2000,1200). */
 const PBASE = "com.candlewickstudio.heightlayers/parallaxBase";
-const itemById = (id) => mock.store.items.get(id);
 const restingUpper = { ...itemById("art-upper").position };
 const restingGround = { ...itemById("art-ground").position };
 
@@ -521,11 +521,17 @@ check("the four kinds are kept distinguishable",
  * items Smoke itself made, since it publishes no contract. */
 const SMOKE = "com.battle-system.smoke";
 check("walls are Smoke vision lines by default",
-      ofKind("wall").every((w) => w.type === "CURVE" && w.layer === "POINTER"
-        && w.metadata[`${SMOKE}/isVisionLine`] === true
-        && typeof w.metadata[`${SMOKE}/blocking`] === "boolean"
-        && w.metadata[`${SMOKE}/doubleSided`] === true),
-      JSON.stringify(ofKind("wall")[0] && ofKind("wall")[0].metadata));
+      ofKind("wall").every((w) => w.type === "CURVE" && w.layer === "POINTER"),
+      ofKind("wall").map((w) => `${w.type}/${w.layer}`).join(","));
+/* Whether Smoke can currently SEE a wall depends on which floor is being
+ * shown -- the others are taken out of it entirely -- so the flags are
+ * checked on the floor on top. */
+check("and the floor on top is handed to Smoke with all its flags",
+      ofKind("wall").filter((w) => w.metadata[WALL_KEY].layer === 2)
+        .every((w) => w.metadata[`${SMOKE}/isVisionLine`] === true
+          && typeof w.metadata[`${SMOKE}/blocking`] === "boolean"
+          && w.metadata[`${SMOKE}/doubleSided`] === true),
+      JSON.stringify(ofKind("wall").find((w) => w.metadata[WALL_KEY].layer === 2)));
 /* `blocks` is the wall's intent; the live `blocking` flag follows
  * whichever floor is currently being shown, so only the intent is fixed
  * at import time. */
@@ -536,10 +542,14 @@ check("and they are invisible and locked, as Smoke's own lines are",
       ofKind("wall").every((w) => w.visible === false && w.locked === true));
 check("their segments are straight, not smoothed",
       ofKind("wall").every((w) => w.tension === 0 && w.closed === false));
-check("doors are vision lines flagged as doors",
-      ofKind("door").every((d) => d.type === "CURVE"
-        && d.metadata[`${SMOKE}/isDoor`] === true),
-      JSON.stringify(ofKind("door")[0] && ofKind("door")[0].metadata));
+check("doors on the floor being shown are flagged as doors",
+      ofKind("door").filter((d) => d.metadata[WALL_KEY].layer === 2)
+        .every((d) => d.type === "CURVE" && d.metadata[`${SMOKE}/isDoor`] === true),
+      JSON.stringify(ofKind("door").find((d) => d.metadata[WALL_KEY].layer === 2)));
+check("and doors on the floors below are not given to Smoke at all",
+      ofKind("door").filter((d) => d.metadata[WALL_KEY].layer !== 2)
+        .every((d) => !(`${SMOKE}/isDoor` in d.metadata)),
+      "a door marker from another floor must not be drawn");
 check("a closed door is imported meaning to block",
       ofKind("door").every((d) => d.metadata[WALL_KEY].blocks === true),
       ofKind("door").map((d) => d.metadata[WALL_KEY].blocks).join(","));
@@ -739,93 +749,73 @@ mock.setSelection([]);
  * well as your own -- Smoke's vision lines live on the POINTER layer,
  * which the visibility rule deliberately leaves alone, and they cannot
  * be switched with `visible` because Smoke makes its own invisible. */
+const SEEN = "com.battle-system.smoke/isVisionLine";
 const BLOCKING = "com.battle-system.smoke/blocking";
 const wallsOf = (slot) => [...mock.store.items.values()].filter((i) =>
   i.metadata[WALL_KEY] && i.metadata[WALL_KEY].layer === slot
   && i.metadata[WALL_KEY].kind !== "light");
-const blockingOn = (slot) => wallsOf(slot).map((w) => w.metadata[BLOCKING]);
+const seenBySmoke = (slot) => wallsOf(slot).filter((w) => w.metadata[SEEN] === true);
 
 await saveCfg((c) => {
   [0, 2.5, 5].forEach((h, i) => { c.layers[i].heightCells = h; c.layers[i].enabled = true; });
 });
-await waitFor("the walls to follow the top floor",
-  () => wallsOf(0).length && blockingOn(0).every((b) => b === false));
-check("walls below the floor being shown stop blocking",
-      blockingOn(0).every((b) => b === false), blockingOn(0).join(","));
+await waitFor("the lower floors to be taken out of Smoke",
+  () => wallsOf(0).length && seenBySmoke(0).length === 0);
+/* Switching `blocking` off was not enough: Smoke draws a marker for
+ * every door it knows about whatever that flag says, so every floor's
+ * doors were drawn over each other. A floor not being shown has to be
+ * invisible to it. */
+check("a floor that is not being shown is invisible to Smoke",
+      seenBySmoke(0).length === 0 && seenBySmoke(1).length === 0,
+      `${seenBySmoke(0).length} + ${seenBySmoke(1).length} still visible to it`);
+check("its keys are removed, not just switched off",
+      wallsOf(0).every((w) => !(BLOCKING in w.metadata)),
+      JSON.stringify(wallsOf(0)[0] && wallsOf(0)[0].metadata));
+check("and our own stamp stays, carrying what to put back",
+      wallsOf(0).every((w) => typeof w.metadata[WALL_KEY].blocks === "boolean"));
 
 // Switch the top two floors off: the ground floor becomes the one shown.
 await saveCfg((c) => { c.layers[1].enabled = false; c.layers[2].enabled = false; });
-await waitFor("the ground floor's walls to come back",
-  () => blockingOn(0).some((b) => b === true));
-check("the floor you are looking at is the one that blocks",
-      blockingOn(0).filter((b) => b === true).length > 0, blockingOn(0).join(","));
-check("and a door imported open still does not block",
+await waitFor("the ground floor to be given back to Smoke",
+  () => seenBySmoke(0).length > 0);
+check("the floor you are looking at is the one Smoke gets",
+      seenBySmoke(0).length === wallsOf(0).length && seenBySmoke(1).length === 0,
+      `${seenBySmoke(0).length}/${wallsOf(0).length} restored`);
+check("and a door imported open comes back open, not as a wall",
       wallsOf(0).filter((w) => w.metadata[WALL_KEY].kind === "door")
         .every((w) => w.metadata[BLOCKING] === w.metadata[WALL_KEY].blocks),
-      "an open door must not block just because its floor is up");
+      "an open door must not come back blocking");
 await saveCfg((c) => { c.layers[1].enabled = true; c.layers[2].enabled = true; });
 await tick();
 
-/* --- mapping the layers onto Smoke's elevation depths ------------- */
-/* Smoke keeps elevation as polygon regions in its OWN scene metadata,
- * with a capitalised Points/Depth shape and depths 1-5; its vision lines
- * carry no elevation at all. Writing that key is the one place this
- * extension touches another's data, so the rules it has to keep are the
- * point of these checks: never destroy, always reversible. */
-const SMOKE_ELEV = "com.battle-system.smoke/elevationMapping";
-const SMOKE_BACKUP = "com.candlewickstudio.heightlayers/smokeElevationBackup";
-const drawnByHand = [{
-  Points: [{ x: 10, y: 10 }, { x: 90, y: 10 }, { x: 50, y: 80 }, { x: 10, y: 10 }],
-  Depth: 2,
-}];
-await OBR.scene.setMetadata({ [SMOKE_ELEV]: drawnByHand });
-await tick();
+/* --- artwork binds itself ----------------------------------------- */
+/* The step that was missing in practice: an image dragged in by hand was
+ * left unbound, and an unbound image never hides -- so every floor's
+ * artwork was drawn over every other, which looks exactly like one of
+ * them being partly transparent. */
+const cfgNow = normaliseConfig(mock.store.metadata[CONFIG_KEY]);
+mock.seedItem({ ...mkItem("dragged-in", cfgNow.layers[1].artworkName,
+                          { layer: "MAP" }) });
+await OBR.scene.items.updateItems([], () => {});
+await waitFor("the dragged-in image to bind itself",
+  () => itemById("dragged-in").metadata["com.candlewickstudio.heightlayers/layerMember"] === 1);
+check("an image named after a floor binds itself, with no button pressed",
+      itemById("dragged-in").metadata["com.candlewickstudio.heightlayers/layerMember"] === 1);
+check("and is stacked in floor order so it cannot sit under the floor below",
+      itemById("dragged-in").zIndex === 1000 + 1
+      && itemById("dragged-in").disableAutoZIndex === true,
+      `z=${itemById("dragged-in").zIndex}`);
 
-document.getElementById("importDetails").open = true;
-const mapBtn = await waitFor("the elevation button",
-  () => importButtons().find((b) => /Map layers to Smoke/.test(b.textContent)));
-const configuredCount = normaliseConfig(mock.store.metadata[CONFIG_KEY])
-  .layers.filter((l) => l.heightCells !== null).length;
-mapBtn.click();
-await waitFor("the regions to be written",
-  () => (mock.store.metadata[SMOKE_ELEV] || []).length > drawnByHand.length);
-
-const regions = mock.store.metadata[SMOKE_ELEV];
-check("the region the GM drew is kept, untouched and first",
-      JSON.stringify(regions[0]) === JSON.stringify(drawnByHand[0]),
-      JSON.stringify(regions[0]));
-check("one region is added per configured layer",
-      regions.length === drawnByHand.length + configuredCount,
-      `${regions.length} regions for ${configuredCount} layers`);
-check("at depths numbered from 1, as Smoke numbers them",
-      JSON.stringify(regions.slice(drawnByHand.length).map((r) => r.Depth))
-        === JSON.stringify(Array.from({ length: configuredCount }, (_, i) => i + 1)),
-      regions.map((r) => r.Depth).join(","));
-check("the polygons are closed, as Smoke's own are",
-      regions.slice(drawnByHand.length).every((r) =>
-        r.Points.length >= 4
-        && r.Points[0].x === r.Points[r.Points.length - 1].x
-        && r.Points[0].y === r.Points[r.Points.length - 1].y));
-check("the previous value is backed up under OUR namespace, not Smoke's",
-      JSON.stringify(mock.store.metadata[SMOKE_BACKUP]) === JSON.stringify(drawnByHand),
-      JSON.stringify(mock.store.metadata[SMOKE_BACKUP]));
-
-// Running it again must not pile up duplicates.
-const before = JSON.stringify(mock.store.metadata[SMOKE_ELEV]);
-importButtons().find((b) => /Map layers to Smoke/.test(b.textContent)).click();
-await waitFor("the second run to report back",
-  () => /already has a region/.test($("#status").textContent));
-check("running it twice changes nothing",
-      JSON.stringify(mock.store.metadata[SMOKE_ELEV]) === before);
-
-const undoBtn = await waitFor("the undo button",
-  () => importButtons().find((b) => b.textContent === "Undo"));
-undoBtn.click();
-await waitFor("Smoke's regions to be restored",
-  () => (mock.store.metadata[SMOKE_ELEV] || []).length === drawnByHand.length);
-check("undo puts Smoke's regions back exactly as they were",
-      JSON.stringify(mock.store.metadata[SMOKE_ELEV]) === JSON.stringify(drawnByHand),
-      JSON.stringify(mock.store.metadata[SMOKE_ELEV]));
+/* --- Smoke's own elevation regions are no longer written ---------- */
+/* Writing them broke Smoke's line of sight. What replaced it does not
+ * touch Smoke's data at all: floors that are not being shown are removed
+ * from it, so it only ever has one floor's walls to reason about. */
+check("the extension no longer offers to write Smoke's elevation regions",
+      !importButtons().some((b) => /Map layers to Smoke/.test(b.textContent)),
+      importButtons().map((b) => b.textContent).join(" | "));
+check("and never wrote that key in this run",
+      mock.store.metadata["com.battle-system.smoke/elevationMapping"] === undefined,
+      JSON.stringify(mock.store.metadata["com.battle-system.smoke/elevationMapping"]));
 
 /* --- the scene scan, which is how an undocumented format gets read --- */
 /* Selecting the right item only helps if you know which item to select,

@@ -88,11 +88,19 @@ test("the backup lives in this extension's namespace, not Smoke's", () => {
 import { activeFloorSlot, planWallActivation } from "./smoke.mjs";
 
 const WALL_KEY = "com.candlewickstudio.heightlayers/importedWall";
-const BLOCK = "com.battle-system.smoke/blocking";
-const line = (id, slot, kind, blocking, blocks) => ({
+const KEYS = {
+  visionLine: "com.battle-system.smoke/isVisionLine",
+  blocking: "com.battle-system.smoke/blocking",
+  doubleSided: "com.battle-system.smoke/doubleSided",
+  isDoor: "com.battle-system.smoke/isDoor",
+};
+/* `known` is whether Smoke can see this line at all; `blocks` is the
+ * recorded intent on our own stamp. */
+const line = (id, slot, kind, known, blocks) => ({
   id, metadata: {
     [WALL_KEY]: { layer: slot, kind, ...(blocks === undefined ? {} : { blocks }) },
-    [BLOCK]: blocking,
+    ...(known ? { [KEYS.visionLine]: true, [KEYS.blocking]: blocks !== false,
+                  [KEYS.doubleSided]: true } : {}),
   },
 });
 const building = (...enabled) => {
@@ -103,6 +111,7 @@ const building = (...enabled) => {
   });
   return c;
 };
+const plan = (cfg, items) => planWallActivation(cfg, items, { wallKey: WALL_KEY, keys: KEYS });
 
 test("the floor being shown is the tallest one switched on", () => {
   assert.equal(activeFloorSlot(building().layers), 2);
@@ -112,52 +121,53 @@ test("the floor being shown is the tallest one switched on", () => {
   assert.equal(activeFloorSlot(defaultConfig().layers), null, "no layers at all");
 });
 
-test("only the visible floor's walls block sight", () => {
-  /* The bug this fixes: an import creates every floor's walls at once
-   * and they all blocked at once, so on the ground floor you were
-   * blocked by the storey above as well as your own. */
+test("floors that are not being shown are taken out of Smoke entirely", () => {
+  /* Switching `blocking` off was not enough: Smoke draws a marker for
+   * every door it knows about whatever that flag says, so every floor's
+   * doors were drawn over each other at once. A floor that is not being
+   * shown has to be invisible to it. */
   const items = [line("g", 0, "wall", true, true), line("f1", 1, "wall", true, true),
                  line("f2", 2, "wall", true, true)];
-  const u = planWallActivation(building(), items, { wallKey: WALL_KEY, blockingKey: BLOCK });
-  assert.deepEqual(u.map((x) => [x.id, x.blocking]), [["g", false], ["f1", false]],
+  assert.deepEqual(plan(building(), items).map((u) => [u.id, u.active]),
+                   [["g", false], ["f1", false]],
                    "the top floor is already right, the two below are not");
 });
 
-test("a door imported open stays open when its floor comes up", () => {
-  const items = [line("door", 2, "door", false, false),
-                 line("wall", 2, "wall", true, true)];
-  assert.deepEqual(
-    planWallActivation(building(), items, { wallKey: WALL_KEY, blockingKey: BLOCK }),
-    [], "floor 2 is showing and both are already correct");
-  // And when it is not showing, the open door does not suddenly block.
-  const u = planWallActivation(building(true, true, false), items,
-                               { wallKey: WALL_KEY, blockingKey: BLOCK });
-  assert.deepEqual(u.filter((x) => x.id === "door").map((x) => x.blocking), []);
+test("bringing a floor back restores what was taken from it", () => {
+  const items = [line("g", 0, "wall", false, true)];
+  const [u] = plan(building(true, false, false), items);
+  assert.equal(u.active, true);
+  assert.equal(u.intent, true, "and with the blocking it was imported with");
+});
+
+test("a door imported open comes back open, not as a wall", () => {
+  const items = [line("door", 0, "door", false, false)];
+  const [u] = plan(building(true, false, false), items);
+  assert.equal(u.active, true);
+  assert.equal(u.intent, false, "an open door must not come back blocking");
+  assert.equal(u.isDoor, true);
 });
 
 test("an import made before `blocks` existed records its intent once", () => {
   // Nothing has toggled it yet, so its current state IS its intent.
-  const items = [line("old", 2, "door", false, undefined)];
-  const [u] = planWallActivation(building(), items,
-                                 { wallKey: WALL_KEY, blockingKey: BLOCK });
+  const open = { id: "old", metadata: {
+    [WALL_KEY]: { layer: 2, kind: "door" },
+    [KEYS.visionLine]: true, [KEYS.blocking]: false } };
+  const [u] = plan(building(), [open]);
   assert.equal(u.intent, false, "an open door is remembered as not blocking");
-  assert.equal(u.blocking, false);
+  assert.equal(u.active, true, "floor 2 is the one being shown");
 });
 
 test("lights and foreign items are left alone", () => {
   const items = [
     line("light", 0, "light", true, true),
-    { id: "someone-elses", metadata: { [BLOCK]: true } },
-    { id: "ours-but-not-smoke", metadata: { [WALL_KEY]: { layer: 0, kind: "wall" } } },
+    { id: "someone-elses", metadata: { [KEYS.visionLine]: true } },
   ];
-  assert.deepEqual(
-    planWallActivation(building(), items, { wallKey: WALL_KEY, blockingKey: BLOCK }),
-    [], "lights follow the ordinary visibility rule, not this one");
+  assert.deepEqual(plan(building(), items), [],
+                   "lights follow the ordinary visibility rule, not this one");
 });
 
 test("nothing is written when the scene already matches", () => {
   const items = [line("g", 0, "wall", false, true), line("f2", 2, "wall", true, true)];
-  assert.deepEqual(
-    planWallActivation(building(), items, { wallKey: WALL_KEY, blockingKey: BLOCK }),
-    []);
+  assert.deepEqual(plan(building(), items), []);
 });

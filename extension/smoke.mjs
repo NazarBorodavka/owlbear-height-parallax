@@ -116,28 +116,42 @@ export function activeFloorSlot(layers) {
   return best;
 }
 
-/* What each imported wall's `blocking` should be, and what to write.
+/* Which floors' walls Smoke should be able to see AT ALL.
  *
- * `blocks` on our own stamp is the wall's intent -- true for a wall,
- * false for a door that was imported open -- as opposed to whether it is
- * live right now. An import written before that field existed has no
- * intent recorded, so the first pass takes the wall's current state as
- * its intent and writes it down; that is correct precisely because
- * nothing has toggled it yet.
+ * Toggling `blocking` was not enough. Smoke draws a marker for every
+ * door it knows about and a line for every vision line, whatever that
+ * flag says -- so with three floors imported you get every floor's doors
+ * and walls drawn over each other at once, which is what the GM was
+ * looking at. Blocking controls passage, not whether Smoke considers the
+ * thing to exist.
+ *
+ * So an inactive floor's walls have Smoke's keys REMOVED entirely. Smoke
+ * then has nothing there: no marker, no line, no sight blocking. Our own
+ * stamp stays on the item, carrying the intent, so turning the floor
+ * back on restores exactly what was taken away.
+ *
+ * `blocks` is the wall's intent -- true for a wall, false for a door
+ * imported open -- as opposed to whether it is live now. An import
+ * written before that field existed has no intent recorded, so the first
+ * pass takes the wall's current state as its intent and writes it down;
+ * that is correct precisely because nothing has toggled it yet.
  */
-export function planWallActivation(cfg, items, { wallKey, blockingKey }) {
+export function planWallActivation(cfg, items, { wallKey, keys }) {
   const active = activeFloorSlot(cfg.layers);
   const updates = [];
   for (const it of items) {
     const stamp = it.metadata && it.metadata[wallKey];
-    if (!stamp || stamp.kind === "light") continue;       // lights follow the
-    const current = it.metadata[blockingKey];             // ordinary rule
-    if (typeof current !== "boolean") continue;           // not a Smoke line
-    const intent = typeof stamp.blocks === "boolean" ? stamp.blocks : current;
-    const want = stamp.layer === active && intent;
+    if (!stamp || stamp.kind === "light") continue;   // lights follow the
+    const md = it.metadata;                            // ordinary rule
+    const known = md[keys.visionLine] === true;
+    const want = stamp.layer === active;
+    const intent = typeof stamp.blocks === "boolean"
+      ? stamp.blocks
+      : (typeof md[keys.blocking] === "boolean" ? md[keys.blocking] : true);
     const needsIntent = typeof stamp.blocks !== "boolean";
-    if (current === want && !needsIntent) continue;
-    updates.push({ id: it.id, blocking: want, intent });
+    const blockingWrong = want && md[keys.blocking] !== intent;
+    if (known === want && !needsIntent && !blockingWrong) continue;
+    updates.push({ id: it.id, active: want, intent, isDoor: stamp.kind === "door" });
   }
   return updates;
 }

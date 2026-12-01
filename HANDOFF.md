@@ -579,6 +579,19 @@ the user rather than quietly scoping it down:
   separately in this extension's own stamp, so toggling is reversible and
   an open door never becomes a wall.
 
+  **Writing its elevation regions BROKE its line of sight (2026-12-01),
+  and is no longer offered.** §6.7.2's advice not to write another
+  extension's keys was right, and the undo it was built with is what made
+  that recoverable. What replaced it touches nothing of Smoke's: a floor
+  that is not being shown has Smoke's keys removed from ITS OWN walls, so
+  Smoke simply has nothing there -- no door marker, no vision line, no
+  sight blocking. Switching Smoke's `blocking` flag was never enough,
+  because it draws a marker for every door it knows about whatever that
+  flag says. Only the undo remains, for scenes where regions were already
+  written.
+
+  The format is recorded below anyway, since it cost real effort to find.
+
   **Its elevation system, also read rather than guessed.** It is NOT on
   the vision lines — those carry only the four flags above, on all 48 of
   them. It is a single key in SCENE metadata:

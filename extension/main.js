@@ -126,6 +126,7 @@ function adoptMetadata(meta) {
   // A layer toggle arriving from this panel or from another client means
   // the rules' inputs changed, so the scene has to be brought back in
   // line with them.
+  void syncArtworkBinding();
   void syncVisibility();
   void syncWallActivation();
   updateParallaxLoop();
@@ -267,7 +268,7 @@ async function syncWallActivation() {
   // nothing and had to wait for another event to come round.
   if (!mayWriteVisibility() || applyingWalls) return;
   const updates = planWallActivation(cfg, allItems, {
-    wallKey: WALL_KEY, blockingKey: SMOKE_KEYS.blocking,
+    wallKey: WALL_KEY, keys: SMOKE_KEYS,
   });
   if (!updates.length) return;
   const want = new Map(updates.map((u) => [u.id, u]));
@@ -276,12 +277,25 @@ async function syncWallActivation() {
     await OBR.scene.items.updateItems([...want.keys()], (items) => {
       for (const it of items) {
         const u = want.get(it.id);
-        it.metadata[SMOKE_KEYS.blocking] = u.blocking;
-        // Write the intent down the first time, so a later toggle has
-        // something to restore to.
+        // Write the intent down the first time, so what is removed below
+        // can be put back exactly.
         const stamp = it.metadata[WALL_KEY];
         if (stamp && typeof stamp.blocks !== "boolean") {
           it.metadata[WALL_KEY] = { ...stamp, blocks: u.intent };
+        }
+        if (u.active) {
+          it.metadata[SMOKE_KEYS.visionLine] = true;
+          it.metadata[SMOKE_KEYS.blocking] = u.intent;
+          it.metadata[SMOKE_KEYS.doubleSided] = true;
+          if (u.isDoor) it.metadata[SMOKE_KEYS.isDoor] = true;
+        } else {
+          /* Removed, not switched off. Smoke draws a marker for every
+           * door it knows about whatever `blocking` says, so a floor
+           * that is not being shown has to be invisible to it entirely. */
+          delete it.metadata[SMOKE_KEYS.visionLine];
+          delete it.metadata[SMOKE_KEYS.blocking];
+          delete it.metadata[SMOKE_KEYS.doubleSided];
+          delete it.metadata[SMOKE_KEYS.isDoor];
         }
       }
     });
@@ -292,12 +306,73 @@ async function syncWallActivation() {
   }
 }
 
+/* Bind a floor's artwork to its floor the moment it appears.
+ *
+ * The step that was missing in practice. An import records the name it
+ * will give each floor's picture; placing them through the picker binds
+ * them, but an image dragged in by hand was left unbound -- and an
+ * unbound image never hides, so every floor's artwork was drawn on top
+ * of every other, which looks exactly like one of them being partly
+ * transparent.
+ *
+ * Matching is by the name the import assigned, so this can only ever
+ * claim images that came from these files.
+ */
+let applyingBind = false;
+
+async function syncArtworkBinding() {
+  if (!mayWriteVisibility() || applyingBind) return;
+  const byName = new Map();
+  cfg.layers.forEach((l, i) => {
+    if (isConfigured(l) && l.artworkName) byName.set(l.artworkName, i);
+  });
+  if (!byName.size) return;
+  const todo = [];
+  for (const it of allItems) {
+    if (it.layer !== "MAP" || itemLayerMember(it) !== null) continue;
+    const slot = byName.get(it.name);
+    if (slot !== undefined) todo.push([it.id, slot]);
+  }
+  if (!todo.length) return;
+  applyingBind = true;
+  try {
+    const slots = new Map(todo);
+    await OBR.scene.items.updateItems([...slots.keys()], (items) => {
+      for (const it of items) {
+        const slot = slots.get(it.id);
+        it.metadata[MEMBER_KEY] = slot;
+        const h = cfg.layers[slot].heightCells;
+        if (h) it.metadata[HEIGHT_KEY] = h;
+        else delete it.metadata[HEIGHT_KEY];
+        it.zIndex = ARTWORK_Z_BASE + slot;
+        it.disableAutoZIndex = true;
+      }
+    });
+    setStatus(`Bound ${todo.length} floor image(s) to their layers.`);
+  } catch (e) {
+    setStatus(`Could not bind the floor artwork: ${describeError(e)}`, "bad");
+  } finally {
+    applyingBind = false;
+  }
+}
+
 /* The hot path. The token tracker rewrites positions continuously on the
  * projector machine, so this fires there many times a second; a
  * position-only change produces an identical signature and costs one
  * string comparison and nothing else. */
+/* Unbound map images do not take part in the visibility rule, so they
+ * cannot change its signature -- an image dragged in would never be
+ * noticed. This is the cheapest thing that does notice. */
+let lastMapSig = null;
+
 function onItemsChanged(items) {
   allItems = items;
+  let mapSig = "";
+  for (const it of items) if (it.layer === "MAP") mapSig += `${it.id}:${it.name};`;
+  if (mapSig !== lastMapSig) {
+    lastMapSig = mapSig;
+    void syncArtworkBinding();
+  }
   const sig = relevantSignature(items);
   if (sig === lastSignature) return;
   lastSignature = sig;
@@ -634,29 +709,29 @@ function renderImport() {
      * part of the import. */
     const configured = cfg.layers.filter(isConfigured);
     if (configured.length) {
+      /* Writing Smoke's own elevation regions broke its line of sight in
+       * testing, so it is no longer offered -- see HANDOFF 6.7. Only the
+       * undo remains, for scenes where it was already done. What
+       * replaced it is simpler and does not touch Smoke's data at all:
+       * floors that are not being shown are removed from Smoke
+       * entirely, so it only ever has one floor's walls to reason
+       * about. */
       const e = document.createElement("p");
       e.className = "note";
-      e.textContent = `Smoke numbers its elevation layers 1-5. This can add `
-        + `one region per layer at the matching depth `
-        + `(${cfg.layers.map((l, i) => isConfigured(l)
-            ? `${l.label} to ${depthForSlot(i)}` : null)
-            .filter(Boolean).join(", ")}), covering the whole map. It only `
-        + `ever adds to what you have drawn there, and can be undone.`;
+      e.textContent = "Only the floor you are looking at is given to Smoke: "
+        + "the others' walls and doors are taken out of it entirely, so its "
+        + "markers and its line of sight are always for the floor on top.";
       body.append(e);
-      const er = document.createElement("div");
-      er.className = "row";
-      const w = document.createElement("button");
-      w.textContent = "Map layers to Smoke's elevations";
-      w.addEventListener("click", () => void writeSmokeElevation());
-      er.append(w);
       if (Array.isArray(sceneMetadata[SMOKE_BACKUP_KEY])) {
+        const er = document.createElement("div");
+        er.className = "row";
         const u = document.createElement("button");
-        u.textContent = "Undo";
+        u.textContent = "Undo the elevation regions this added";
         u.title = "Put Smoke's elevation regions back exactly as they were.";
         u.addEventListener("click", () => void restoreSmokeElevation());
         er.append(u);
+        body.append(er);
       }
-      body.append(er);
     }
   }
 
