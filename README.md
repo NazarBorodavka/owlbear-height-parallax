@@ -311,19 +311,25 @@ flag. `FogStyle` is `{color, strokeWidth}` — **no texture, no image** —
 and there is no fog item type in the SDK at all. So "the fog looks like
 the roof" is not something an extension can ask Owlbear for.
 
-Two things that would get closer, neither built:
+**Fog the building only** generates fog that covers the floor being
+shown and leaves the outdoors clear, then turns fog fill off so only
+what is drawn is fogged. **Clear it** removes what was generated and
+leaves fog you drew yourself alone.
 
-* **Fog only inside the rooms.** The building's footprint is already
-  known — it is the imported wall geometry — so the shape is available.
-  What is missing is how a fog region is represented, since there is no
-  fog item type to create. If your fog comes from Smoke & Spectre rather
-  than Owlbear, that is Smoke's model to discover, and **Scan scene for
-  extension data** after drawing one fog region is how to find it.
-* **A roof or earth image instead of a colour.** Not possible as *fog*.
-  The nearest thing that is possible is what this extension already
-  does: the floor above is an opaque image drawn over the one below.
-  Making that reveal progressively would mean cutting holes in an image
-  item, which Owlbear does not offer either.
+A fog region turns out to be an ordinary `PATH` on the `FOG` layer with
+no metadata of its own — the same for Owlbear's fog and for Smoke — so
+they can simply be generated. The shape comes from the imported walls:
+rasterise them, flood the outside in from the border, and whatever the
+flood did not reach is inside. Door and window spans are drawn in as
+walls first, or the flood escapes through every doorway and nothing is
+ever inside. An L-shaped building comes out L-shaped, not as its
+bounding box.
+
+**A roof or earth image instead of a colour is still not possible.** Not
+as *fog*: Owlbear's fog has a colour and nothing else. The nearest thing
+that works is what this extension already does — the floor above drawn
+as an opaque image over the one below. Making that reveal progressively
+would mean cutting holes in an image item, which Owlbear does not offer.
 
 ### Working with a fog extension
 

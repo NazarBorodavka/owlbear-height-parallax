@@ -30,7 +30,7 @@ import OBR, {
   Command,
 } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import {
-  CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, TRACKER_RECT_KEY,
+  CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, FOG_KEY, TRACKER_RECT_KEY,
   HEIGHT_STEP, HEIGHT_MAX, itemLayerMember,
   defaultConfig, normaliseConfig, snapHeight, isConfigured, itemHeight,
   viewpointHeightCells, maxUsefulHeightCells, displacementFactor,
@@ -49,6 +49,7 @@ import {
   geometryPoints, ACTIVE_LAYER,
 } from "./smoke.mjs";
 import { PARALLAX_BASE_KEY, planParallax } from "./parallax.mjs";
+import { footprintPolygons } from "./footprint.mjs";
 
 /* Replaced with a content hash by tools/build-manifest.mjs, and shown in
  * the panel so that "which build is this" never has to be guessed at
@@ -347,14 +348,26 @@ async function syncArtworkBinding() {
  * cannot change its signature -- an image dragged in would never be
  * noticed. This is the cheapest thing that does notice. */
 let lastMapSig = null;
+let lastFogSig = null;
 
 function onItemsChanged(items) {
   allItems = items;
+  /* Map images and generated fog both change what the panel should be
+   * offering, and neither takes part in the visibility rule, so neither
+   * can change its signature. This is the cheapest thing that notices. */
   let mapSig = "";
-  for (const it of items) if (it.layer === "MAP") mapSig += `${it.id}:${it.name};`;
+  let fogSig = "";
+  for (const it of items) {
+    if (it.layer === "MAP") mapSig += `${it.id}:${it.name};`;
+    if (it.metadata && it.metadata[FOG_KEY]) fogSig += `${it.id};`;
+  }
   if (mapSig !== lastMapSig) {
     lastMapSig = mapSig;
     void syncArtworkBinding();
+  }
+  if (fogSig !== lastFogSig) {
+    lastFogSig = fogSig;
+    renderImport();
   }
   const sig = relevantSignature(items);
   if (sig === lastSignature) return;
@@ -751,6 +764,22 @@ function renderImport() {
     : "Every portal is imported as a door, whatever its state.";
   body.append(winNote);
 
+  const buildingFogRow = document.createElement("div");
+  buildingFogRow.className = "row";
+  const fogBtn = document.createElement("button");
+  fogBtn.textContent = "Fog the building only";
+  fogBtn.title = "Work out the shape of the floor being shown from its "
+    + "walls, fog that, and leave the outdoors clear.";
+  fogBtn.addEventListener("click", () => void fogTheBuilding());
+  buildingFogRow.append(fogBtn);
+  if (allItems.some((it) => it.metadata && it.metadata[FOG_KEY])) {
+    const clr = document.createElement("button");
+    clr.textContent = "Clear it";
+    clr.addEventListener("click", () => void clearGeneratedFog());
+    buildingFogRow.append(clr);
+  }
+  body.append(buildingFogRow);
+
   renderArtwork(body);
 
   if (!importPlan) {
@@ -946,6 +975,85 @@ async function rebuildPlan() {
   plan.target = target;
   importPlan = plan;
   renderImport();
+}
+
+/* Fog that covers the building and leaves the outdoors clear.
+ *
+ * A fog region is an ordinary PATH on the FOG layer with no metadata of
+ * its own -- read off ones drawn by hand, and the same for Owlbear's own
+ * fog and for Smoke. So they can simply be generated, from the shape the
+ * imported walls describe.
+ *
+ * `filled` is what decides which side is fogged: with the map filled,
+ * paths are the holes you have already explored. Clearing it makes the
+ * paths BE the fog, which is what "only the rooms" needs.
+ */
+async function fogTheBuilding() {
+  const slot = activeFloorSlot(cfg.layers);
+  if (slot === null) {
+    setStatus("No floor is being shown, so there is nothing to fog.", "warn");
+    return;
+  }
+  const dpi = lastPlacement && lastPlacement.dpi;
+  if (!(dpi > 0)) {
+    setStatus("Import a map first - the shape comes from its walls.", "warn");
+    return;
+  }
+  /* Door and window spans are included deliberately: without them the
+   * flood that finds the outside escapes through every doorway and
+   * nothing is ever inside. */
+  const segs = [];
+  for (const it of allItems) {
+    const st = it.metadata && it.metadata[WALL_KEY];
+    if (!st || st.layer !== slot || st.kind === "light") continue;
+    const pts = (it.points || []).map((p) =>
+      ({ x: p.x + it.position.x, y: p.y + it.position.y }));
+    for (let i = 0; i + 1 < pts.length; i++) segs.push({ a: pts[i], b: pts[i + 1] });
+  }
+  if (!segs.length) {
+    setStatus("This floor has no walls to take a shape from.", "warn");
+    return;
+  }
+  const polys = footprintPolygons(segs, dpi);
+  if (!polys.length) {
+    setStatus("No enclosed area was found on this floor.", "warn");
+    return;
+  }
+  try {
+    const old = allItems.filter((it) => it.metadata && it.metadata[FOG_KEY]);
+    if (old.length) await OBR.scene.items.deleteItems(old.map((it) => it.id));
+    await OBR.scene.fog.setFilled(false);
+    await step(`fogging ${polys.length} enclosed area(s)`, () =>
+      OBR.scene.items.addItems(polys.map((poly) =>
+        buildPath()
+          .commands([
+            [Command.MOVE, poly[0].x, poly[0].y],
+            ...poly.slice(1).map((p) => [Command.LINE, p.x, p.y]),
+          ])
+          .fillRule("nonzero")
+          .layer("FOG")
+          .name("Fog Path")
+          .metadata({ [FOG_KEY]: { layer: slot } })
+          .build())));
+    setStatus(`Fogged ${polys.length} enclosed area(s) on `
+      + `${cfg.layers[slot].label} and cleared the outdoors. Fog fill is now `
+      + `off, so only what is drawn is fogged.`);
+  } catch (e) {
+    setStatus(`Could not generate the fog - ${describeError(e)}`, "bad");
+    recordError(e && e.cause !== undefined ? e.cause : e);
+  }
+}
+
+async function clearGeneratedFog() {
+  const old = allItems.filter((it) => it.metadata && it.metadata[FOG_KEY]);
+  if (!old.length) { setStatus("No generated fog to clear.", "warn"); return; }
+  try {
+    await OBR.scene.items.deleteItems(old.map((it) => it.id));
+    setStatus(`Removed ${old.length} generated fog region(s). Fog you drew `
+      + `yourself is untouched.`);
+  } catch (e) {
+    setStatus(`Could not clear the fog - ${describeError(e)}`, "bad");
+  }
 }
 
 /* The fog colour follows the floor being shown.

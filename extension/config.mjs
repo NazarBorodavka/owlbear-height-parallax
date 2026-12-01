@@ -42,6 +42,9 @@ export const MEMBER_KEY = `${NAMESPACE}/layerMember`;
  * a re-import can replace exactly what it created last time and nothing
  * the GM drew by hand. Value: { layer: <slot index>, source: <filename> }. */
 export const WALL_KEY = `${NAMESPACE}/importedWall`;
+/* Stamped on fog regions this extension generates, so they can be
+ * replaced or cleared without touching fog the GM drew by hand. */
+export const FOG_KEY = `${NAMESPACE}/generatedFog`;
 
 /* Read-only, and only ever read: the sibling token tracker's own keys.
  * HANDOFF 4.2 allows reading them and forbids writing them. They are
@@ -408,7 +411,7 @@ export function itemHeight(item) {
  * entirely inside our own namespace. Used by the test suite as an
  * executable form of HANDOFF 4.2 rather than a promise in a comment. */
 export function keysWritten(cfg) {
-  return [CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY];
+  return [CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, FOG_KEY];
 }
 
 /* Which layer slot an item is bound to, or null. */

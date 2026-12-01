@@ -829,6 +829,45 @@ check("and a door imported open comes back open, not as a wall",
 await saveCfg((c) => { c.layers[1].enabled = true; c.layers[2].enabled = true; });
 await tick();
 
+/* --- fog the building, clear the outdoors -------------------------- */
+/* A fog region is an ordinary PATH on the FOG layer with no metadata of
+ * its own -- read off ones drawn by hand, and the same for Owlbear's own
+ * fog and for Smoke -- so they can simply be generated from the shape
+ * the imported walls describe. */
+const FOG_GEN = "com.candlewickstudio.heightlayers/generatedFog";
+const fogPaths = () => [...mock.store.items.values()]
+  .filter((i) => i.metadata[FOG_GEN]);
+
+document.getElementById("importDetails").open = true;
+const fogBtn = await waitFor("the fog button",
+  () => importButtons().find((b) => /Fog the building only/.test(b.textContent)));
+fogBtn.click();
+await waitFor("the fog to be generated", () => fogPaths().length > 0);
+const fp = fogPaths()[0];
+check("fog is generated as a plain path on the fog layer",
+      fp.type === "PATH" && fp.layer === "FOG" && fp.name === "Fog Path",
+      `${fp.type}/${fp.layer}/${fp.name}`);
+check("it traces the building, not the whole map",
+      Array.isArray(fp.commands) && fp.commands.length >= 4
+      && fp.commands[0][0] === 0,
+      JSON.stringify(fp.commands && fp.commands.slice(0, 2)));
+/* `filled` decides which side is fogged: with the map filled, paths are
+ * the holes already explored. Clearing it makes the paths BE the fog,
+ * which is what "only the rooms" needs. */
+check("and fog fill is turned off, so only what is drawn is fogged",
+      mock.store.fogFilled === false, String(mock.store.fogFilled));
+
+const handDrawn = { ...mkItem("my-fog", "Fog Path", { layer: "FOG" }), type: "PATH" };
+mock.seedItem(handDrawn);
+await OBR.scene.items.updateItems([], () => {});
+await tick();
+const clearBtn = await waitFor("the clear button",
+  () => importButtons().find((b) => b.textContent === "Clear it"));
+clearBtn.click();
+await waitFor("the generated fog to be removed", () => fogPaths().length === 0);
+check("clearing removes what was generated and leaves hand-drawn fog alone",
+      !!itemById("my-fog"), "hand-drawn fog must survive");
+
 /* --- the fog colour follows the floor ------------------------------ */
 /* Owlbear's fog is a single colour -- FogStyle is {color, strokeWidth},
  * no texture and no image -- so "earth below, roof above" is as far as
