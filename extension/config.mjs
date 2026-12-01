@@ -134,6 +134,12 @@ export function defaultLayer(i) {
     geometry: [],
     label: `Layer ${i + 1}`,
     tint: DEFAULT_TINTS[i % DEFAULT_TINTS.length],
+    /* The fog colour to use while this floor is the one being shown --
+     * earth for a cellar, slate for a roofed storey. Owlbear's fog is a
+     * single colour with no texture (FogStyle is {color, strokeWidth}),
+     * so this is as close to "the fog looks like earth" as its own fog
+     * can get. Null means leave the scene's fog colour alone. */
+    fogColor: null,
     opacity: 0,
     /* The name an import gave this floor's artwork, so the image can be
      * found and bound again later without the GM having to remember
@@ -229,7 +235,7 @@ function normaliseLayer(raw, i) {
   if (!raw || typeof raw !== "object") return d;
   const { enabled, heightCells, hidesBelow, blocksVisionBelow,
           wallItemIds, geometry, label, tint, opacity, artworkName,
-          ...rest } = raw;
+          fogColor, ...rest } = raw;
   const op = num(opacity);
   return {
     ...rest,                                   // forward compatibility
@@ -246,6 +252,7 @@ function normaliseLayer(raw, i) {
       : [],
     label: typeof label === "string" && label.trim() ? label : d.label,
     tint: typeof tint === "string" && HEX.test(tint) ? tint : d.tint,
+    fogColor: typeof fogColor === "string" && HEX.test(fogColor) ? fogColor : null,
     opacity: op === null ? d.opacity : Math.min(1, Math.max(0, op)),
     artworkName: typeof artworkName === "string" && artworkName ? artworkName : null,
   };

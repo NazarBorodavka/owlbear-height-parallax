@@ -299,6 +299,32 @@ while running (§4.3), because the SDK has no viewport change event, so
 parallax that follows a pan has no other way to know. Switching it off
 puts every floor back exactly where it was.
 
+### Fog
+
+Each layer can set a **fog colour** used while that floor is the one
+being shown — earth for a cellar, slate for a roofed storey. Set it in
+**Layer settings**; a layer with none set leaves the scene's fog alone.
+
+That is as far as Owlbear's own fog can be taken, and it is worth being
+precise about why: its fog is a single colour and a global *filled*
+flag. `FogStyle` is `{color, strokeWidth}` — **no texture, no image** —
+and there is no fog item type in the SDK at all. So "the fog looks like
+the roof" is not something an extension can ask Owlbear for.
+
+Two things that would get closer, neither built:
+
+* **Fog only inside the rooms.** The building's footprint is already
+  known — it is the imported wall geometry — so the shape is available.
+  What is missing is how a fog region is represented, since there is no
+  fog item type to create. If your fog comes from Smoke & Spectre rather
+  than Owlbear, that is Smoke's model to discover, and **Scan scene for
+  extension data** after drawing one fog region is how to find it.
+* **A roof or earth image instead of a colour.** Not possible as *fog*.
+  The nearest thing that is possible is what this extension already
+  does: the floor above is an opaque image drawn over the one below.
+  Making that reveal progressively would mean cutting holes in an image
+  item, which Owlbear does not offer either.
+
 ### Working with a fog extension
 
 Walls, doors and lights are created in the form the **official Dynamic

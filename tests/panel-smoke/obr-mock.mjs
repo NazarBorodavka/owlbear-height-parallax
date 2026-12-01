@@ -18,6 +18,7 @@ export const spy = {
   uploads: [],
   pickerCalls: [],
   addCalls: 0,
+  fogColors: [],
 };
 
 const store = { metadata: {}, items: new Map(), selection: [], ready: true,
@@ -26,7 +27,8 @@ const store = { metadata: {}, items: new Map(), selection: [], ready: true,
                 // units, with the top-left of the view at scene (400, 300).
                 viewport: { w: 1600, h: 900, x: 400, y: 300, scale: 2 },
                 syncMine: false, syncOthers: false,
-                failAddItems: null, pickerReturns: [] };
+                failAddItems: null, pickerReturns: [],
+                fogColor: "#000000", fogFilled: false };
 export const mock = {
   store,
   seedMetadata(m) { Object.assign(store.metadata, m); },
@@ -179,6 +181,15 @@ const OBR = {
     onMetadataChange(cb) {
       listeners.meta.push(cb);
       return () => { listeners.meta = listeners.meta.filter((f) => f !== cb); };
+    },
+    fog: {
+      async getColor() { return store.fogColor; },
+      async setColor(c) { store.fogColor = c; spy.fogColors.push(c); },
+      async getFilled() { return store.fogFilled; },
+      async setFilled(f) { store.fogFilled = f; },
+      async getStrokeWidth() { return 5; },
+      async setStrokeWidth() {},
+      onChange() { return () => {}; },
     },
     grid: {
       async getDpi() { return store.dpi; },

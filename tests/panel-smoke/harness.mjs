@@ -829,6 +829,26 @@ check("and a door imported open comes back open, not as a wall",
 await saveCfg((c) => { c.layers[1].enabled = true; c.layers[2].enabled = true; });
 await tick();
 
+/* --- the fog colour follows the floor ------------------------------ */
+/* Owlbear's fog is a single colour -- FogStyle is {color, strokeWidth},
+ * no texture and no image -- so "earth below, roof above" is as far as
+ * its own fog can be taken. */
+await saveCfg((c) => {
+  c.layers[0].fogColor = "#4a3b2a";          // earth, for the ground floor
+  c.layers[1].enabled = false;
+  c.layers[2].enabled = false;
+});
+await waitFor("the fog to follow the ground floor",
+  () => mock.store.fogColor === "#4a3b2a");
+check("the fog takes the colour of the floor being shown",
+      mock.store.fogColor === "#4a3b2a", mock.store.fogColor);
+
+const fogWrites = spy.fogColors.length;
+await saveCfg((c) => { c.layers[1].enabled = true; c.layers[2].enabled = true; });
+await tick();
+check("a floor with no colour set leaves the fog alone",
+      spy.fogColors.length === fogWrites, spy.fogColors.join(","));
+
 /* --- artwork binds itself ----------------------------------------- */
 /* The step that was missing in practice: an image dragged in by hand was
  * left unbound, and an unbound image never hides -- so every floor's

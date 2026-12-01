@@ -130,6 +130,7 @@ function adoptMetadata(meta) {
   void syncArtworkBinding();
   void syncVisibility();
   void syncWallActivation();
+  void syncFogColour();
   updateParallaxLoop();
 }
 
@@ -947,6 +948,32 @@ async function rebuildPlan() {
   renderImport();
 }
 
+/* The fog colour follows the floor being shown.
+ *
+ * Owlbear's fog is a single colour -- FogStyle is {color, strokeWidth},
+ * with no texture and no image -- so this is as close as its own fog
+ * gets to "earth below, roof above". A layer with no colour set leaves
+ * the scene's fog alone, so this does nothing until asked for.
+ *
+ * Whether Smoke & Spectre renders its fog with this colour or with one
+ * of its own is not something its behaviour tells you from outside; if
+ * it ignores it, nothing here breaks, it simply has no effect.
+ */
+let lastFogColor = null;
+
+async function syncFogColour() {
+  if (!mayWriteVisibility()) return;
+  const slot = activeFloorSlot(cfg.layers);
+  const want = slot === null ? null : cfg.layers[slot].fogColor;
+  if (!want || want === lastFogColor) return;
+  lastFogColor = want;
+  try {
+    await OBR.scene.fog.setColor(want);
+  } catch (e) {
+    setStatus(`Could not set the fog colour: ${describeError(e)}`, "bad");
+  }
+}
+
 /* The one place a Smoke vision line is built, used both by an import and
  * by rebuilding a floor that has come back into view.
  *
@@ -1739,6 +1766,28 @@ function renderLayers() {
       check(`Blocks vision for the layer below`, l.blocksVisionBelow, (v) =>
         saveConfig((c) => { c.layers[i].blocksVisionBelow = v; })),
     );
+
+    /* Owlbear's fog has a colour and nothing else -- no texture, no
+     * image -- so "earth under, roof over" is as far as its own fog can
+     * be taken. */
+    const r4 = document.createElement("div");
+    r4.className = "row";
+    const fogLab = document.createElement("label");
+    fogLab.className = "grow";
+    fogLab.textContent = "Fog colour while this floor is shown";
+    const fogIn = document.createElement("input");
+    fogIn.type = "color";
+    fogIn.value = l.fogColor || "#3d3a36";
+    fogIn.addEventListener("change", () =>
+      saveConfig((c) => { c.layers[i].fogColor = fogIn.value; }));
+    const fogOff = document.createElement("button");
+    fogOff.textContent = l.fogColor ? "Clear" : "Not set";
+    fogOff.disabled = !l.fogColor;
+    fogOff.title = "Leave the scene's fog colour alone for this floor.";
+    fogOff.addEventListener("click", () =>
+      saveConfig((c) => { c.layers[i].fogColor = null; }));
+    r4.append(fogLab, fogIn, fogOff);
+    d.append(r4);
 
     d.append(r1, r2, r3);
 
