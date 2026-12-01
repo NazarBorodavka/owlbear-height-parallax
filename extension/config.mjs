@@ -139,6 +139,10 @@ export function defaultConfig() {
   return {
     version: SCHEMA_VERSION,
     fogSystem: "smoke",
+    /* Off by default: it moves items continuously and polls the
+     * viewport to do it, which is the one thing HANDOFF 4.3 asks this
+     * extension not to do unasked. */
+    parallax: false,
     projector: {
       // A projector client following this view through Sync View is the
       // arrangement this project actually uses.
@@ -230,7 +234,7 @@ function normaliseLayer(raw, i) {
 export function normaliseConfig(raw) {
   const d = defaultConfig();
   if (!raw || typeof raw !== "object") return d;
-  const { version, projector, layers, fogSystem, ...rest } = raw;
+  const { version, projector, layers, fogSystem, parallax, ...rest } = raw;
   const p = (projector && typeof projector === "object") ? projector : {};
   const { source, useTrackerExtensionRect, manualRect, heightCm, cellMm,
           ...prest } = p;
@@ -258,6 +262,7 @@ export function normaliseConfig(raw) {
     version: num(version) !== null && version > SCHEMA_VERSION
       ? version : SCHEMA_VERSION,
     fogSystem: FOG_SYSTEMS.includes(fogSystem) ? fogSystem : d.fogSystem,
+    parallax: bool(parallax, d.parallax),
     projector: {
       ...prest,
       source: src,

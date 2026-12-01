@@ -268,3 +268,14 @@ test("the fog system is a stable, validated choice", () => {
                  `for ${JSON.stringify(bad)}`);
   }
 });
+
+test("parallax is a saved switch, and off unless asked for", () => {
+  // It moves items and polls the viewport to do it, which is the one
+  // thing HANDOFF 4.3 asks this extension not to do unasked.
+  assert.equal(defaultConfig().parallax, false);
+  assert.equal(normaliseConfig({ parallax: true }).parallax, true);
+  for (const bad of ["yes", 1, null, {}]) {
+    assert.equal(normaliseConfig({ parallax: bad }).parallax, false,
+                 `for ${JSON.stringify(bad)}`);
+  }
+});

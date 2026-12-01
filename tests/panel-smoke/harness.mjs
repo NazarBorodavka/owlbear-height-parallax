@@ -300,6 +300,65 @@ await tick();
 check("an unbound map image is never hidden",
       mock.store.items.get("plain-backdrop").visible === true);
 
+/* --- parallax ------------------------------------------------------ */
+/* Each floor above the ground is scaled outward from the middle of the
+ * view, which for a flat floor is exactly the pinhole map the spike
+ * raymarches. The mock's view is 1600x900 at scale 2 from scene
+ * (400,300), so its middle is scene (2000,1200). */
+const PBASE = "com.candlewickstudio.heightlayers/parallaxBase";
+const itemById = (id) => mock.store.items.get(id);
+const restingUpper = { ...itemById("art-upper").position };
+const restingGround = { ...itemById("art-ground").position };
+
+await saveCfg((c) => { c.parallax = true; });
+await waitFor("the upper floor to be pushed out",
+  () => itemById("art-upper").position.x !== restingUpper.x);
+
+const upper = itemById("art-upper");
+const nadir = { x: 2000, y: 1200 };
+const k = 12.5 / (12.5 - 3);                 // viewpoint 12.5 cells, floor at 3
+check("an upper floor is pushed outward from the middle of the view",
+      Math.abs(upper.position.x - (nadir.x + (restingUpper.x - nadir.x) * k)) < 0.5
+      && Math.abs(upper.scale.x - k) < 1e-6,
+      JSON.stringify({ pos: upper.position, scale: upper.scale }));
+check("the ground floor does not move",
+      itemById("art-ground").position.x === restingGround.x,
+      JSON.stringify(itemById("art-ground").position));
+check("where it really belongs is remembered on the item",
+      JSON.stringify(upper.metadata[PBASE].position) === JSON.stringify(restingUpper),
+      JSON.stringify(upper.metadata[PBASE]));
+
+/* HANDOFF 4.1: this is the only thing in the extension that writes
+ * item.position, and it may only ever touch artwork it placed itself. */
+check("nothing the token tracker owns is moved",
+      itemById("item-a").position.x === 777 && itemById("item-a").position.y === 888,
+      JSON.stringify(itemById("item-a").position));
+
+// Panning moves the nadir, so the floors move against each other.
+const wasX = upper.position.x;
+mock.setViewport({ x: 1400 });
+await waitFor("the floors to follow the view",
+  () => itemById("art-upper").position.x !== wasX);
+check("panning the view slides the storeys against each other",
+      itemById("art-upper").position.x !== wasX
+      && itemById("art-ground").position.x === restingGround.x,
+      `${wasX} -> ${itemById("art-upper").position.x}`);
+check("and it is still measured from where the floor really belongs",
+      JSON.stringify(itemById("art-upper").metadata[PBASE].position)
+        === JSON.stringify(restingUpper),
+      "the base must not compound frame to frame");
+
+await saveCfg((c) => { c.parallax = false; });
+await waitFor("the floors to be put back",
+  () => itemById("art-upper").position.x === restingUpper.x);
+check("switching it off puts every floor back exactly",
+      JSON.stringify(itemById("art-upper").position) === JSON.stringify(restingUpper)
+      && itemById("art-upper").scale.x === 1
+      && !(PBASE in itemById("art-upper").metadata),
+      JSON.stringify(itemById("art-upper")));
+mock.setViewport({ x: 400 });
+await tick();
+
 /* --- no timers (HANDOFF 4.3) -------------------------------------- */
 const writesBefore = spy.metadataWrites.length;
 await new Promise((r) => setTimeout(r, 400));

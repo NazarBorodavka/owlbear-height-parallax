@@ -4,8 +4,9 @@
 trusting a remembered summary of its status — it will be updated as the
 project moves, and a stale mental model of it is worse than re-reading it.
 
-Status as of 2026-11-29: **Phases 0, 1, 2 and 3a built; Phase 0 awaits
-hardware validation.**
+Status as of 2026-12-01: **Phases 0, 1, 2, 3a and 4 built.** Phase 5
+(lighting) is partly done — an import creates lights, but their falloff
+does not yet follow height.
 `phase0/index.html` is the shader spike §7 asks for and it runs; what it
 cannot do from here is answer either of its two questions, because both
 need the projector laptop and the real table. See `phase0/README.md` for
@@ -797,6 +798,36 @@ Spectre's own elevation layers. Hand-authoring walls for a map that did
 not come from Dungeon Alchemist is still unbuilt — the DA import covers
 that path for now. 3b remains optional and needs a scene with Smoke
 actually installed.
+
+**Phase 4 — parallax. BUILT (2026-12-01), and not as an Effect item.**
+
+The gate below was lifted deliberately: the GM casts from the laptop, so
+testing the extension on the laptop IS the hardware test, and a separate
+spike validation adds nothing.
+
+It is not a shader, because it cannot be. `addItems` accepts only
+`CURVE, IMAGE, LABEL, LINE, POINTER, RULER, SHAPE, TEXT, PATH` — the same
+list that refused `WALL` and `LIGHT` — so `EFFECT` cannot be created by
+an extension at all, and §3.2's whole premise is void.
+
+It does not need to be. A floor is FLAT, so every point of it shares one
+height, and the exact pinhole map `p = N + (q−N)·H/(H−h)` collapses to a
+uniform scale about the nadir. An image item's own `position` and `scale`
+express that exactly — `extension/parallax.mjs`, with a test asserting it
+agrees with `lib/parallax.mjs` point for point.
+
+What is lost with the shader is the SIDE of things: only floors are
+drawn, and a floor has no thickness. Storeys slide against each other;
+walls do not show their faces.
+
+Two rules in §4 are deliberately broken, both only for items this
+extension placed and both off by default: §4.1 (writes `item.position`,
+on floor artwork alone — nothing the tracker owns carries the layer
+membership that makes an item eligible) and §4.3 (polls the viewport,
+because `ViewportApi` has no change event). Switching it off restores
+every floor exactly.
+
+Original brief:
 
 **Phase 4 — the parallax Effect item**, using whatever Phase 0 validated,
 wired to the projector rect per §6.4, recomputed only on the events

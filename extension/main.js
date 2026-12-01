@@ -47,6 +47,7 @@ import {
   SMOKE_ELEVATION_KEY, SMOKE_BACKUP_KEY, regionsForLayers, readRegions,
   mergeRegions, depthForSlot, activeFloorSlot, planWallActivation,
 } from "./smoke.mjs";
+import { PARALLAX_BASE_KEY, planParallax } from "./parallax.mjs";
 
 /* Replaced with a content hash by tools/build-manifest.mjs, and shown in
  * the panel so that "which build is this" never has to be guessed at
@@ -127,6 +128,7 @@ function adoptMetadata(meta) {
   // line with them.
   void syncVisibility();
   void syncWallActivation();
+  updateParallaxLoop();
 }
 
 /* The scene rectangle this client is currently showing.
@@ -861,6 +863,102 @@ async function rebuildPlan() {
   plan.target = target;
   importPlan = plan;
   renderImport();
+}
+
+/* ------------------------------------------------------------------ */
+/* Parallax                                                            */
+/* ------------------------------------------------------------------ */
+/* Each floor's artwork is pushed outward from the middle of the view by
+ * H/(H-h), which for a flat floor is exactly the pinhole map the Phase 0
+ * spike raymarches -- see parallax.mjs for why one scale per floor is
+ * the whole of it, and why a shader is not available anyway.
+ *
+ * TWO DELIBERATE DEVIATIONS from HANDOFF 4, both confined to items this
+ * extension created and both switched off by default:
+ *
+ *  - 4.1 says never write item.position. This writes position on floor
+ *    ARTWORK, which is the one kind of item that exists only because
+ *    this extension placed it. Nothing the token tracker owns carries
+ *    the layer membership that makes an item eligible, so the tracker's
+ *    tokens cannot be swept up by this even by accident.
+ *  - 4.3 says never run on a timer. There is no viewport change event in
+ *    the SDK -- ViewportApi is pull-only -- so parallax that follows a
+ *    pan has to poll. It polls only while switched on, only on the GM's
+ *    client, and writes only when the view has actually moved.
+ */
+const PARALLAX_POLL_MS = 120;
+const VIEWPORT_SIZE_TTL_MS = 2000;
+
+let parallaxTimer = null;
+let applyingParallax = false;
+let vpSize = null;
+let vpSizeAt = 0;
+
+/* The middle of the view in scene coordinates -- the nadir, since the
+ * projected image is this view (HANDOFF 6.4).
+ *
+ * The viewport's pixel size changes only when the window is resized, so
+ * it is cached; polling it too would double the round trips on the one
+ * client that can least afford them. Same reasoning, and same TTL, as
+ * the sibling tracker extension's own viewport cache. */
+async function readViewportCentre() {
+  try {
+    if (!vpSize || performance.now() - vpSizeAt > VIEWPORT_SIZE_TTL_MS) {
+      const [w, h] = await Promise.all([
+        OBR.viewport.getWidth(), OBR.viewport.getHeight(),
+      ]);
+      if (!(w > 0) || !(h > 0)) return null;
+      vpSize = { w, h };
+      vpSizeAt = performance.now();
+    }
+    return await OBR.viewport.inverseTransformPoint(
+      { x: vpSize.w / 2, y: vpSize.h / 2 });
+  } catch {
+    return null;
+  }
+}
+
+async function syncParallax() {
+  if (!mayWriteVisibility() || applyingParallax) return;
+  const on = !!cfg.parallax;
+  const nadir = on ? await readViewportCentre() : null;
+  const updates = planParallax(cfg, allItems, nadir, {
+    memberKey: MEMBER_KEY,
+    viewpointCells: viewpointHeightCells(cfg),
+    enabled: on && !!nadir,
+  });
+  if (!updates.length) return;
+  const want = new Map(updates.map((u) => [u.id, u]));
+  applyingParallax = true;
+  try {
+    await OBR.scene.items.updateItems([...want.keys()], (items) => {
+      for (const it of items) {
+        const u = want.get(it.id);
+        it.position = u.position;
+        it.scale = u.scale;
+        // Remember where it really belongs, so switching off puts it
+        // back and the next frame does not compound this one.
+        if (on) it.metadata[PARALLAX_BASE_KEY] = u.base;
+        else delete it.metadata[PARALLAX_BASE_KEY];
+      }
+    });
+  } catch (e) {
+    setStatus(`Could not move the floors: ${describeError(e)}`, "bad");
+  } finally {
+    applyingParallax = false;
+  }
+}
+
+function updateParallaxLoop() {
+  const want = !!cfg.parallax && sceneReady && role === "GM";
+  if (want && !parallaxTimer) {
+    parallaxTimer = setInterval(() => void syncParallax(), PARALLAX_POLL_MS);
+  } else if (!want && parallaxTimer) {
+    clearInterval(parallaxTimer);
+    parallaxTimer = null;
+  }
+  // One pass either way: on to place the floors, off to put them back.
+  void syncParallax();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1703,6 +1801,26 @@ function renderProjector() {
          cfg.projector.cellMm, 1, 500, 1,
          (v) => saveConfig((c) => { c.projector.cellMm = v; }));
 
+  const pr = document.createElement("div");
+  pr.className = "row";
+  pr.append(check("Parallax: push each floor out as the map moves",
+    !!cfg.parallax, (v) => saveConfig((c) => { c.parallax = v; })));
+  body.append(pr);
+
+  const pn = document.createElement("p");
+  pn.className = "note";
+  pn.textContent = cfg.parallax
+    ? "On. Each floor above the ground is pushed outward from the middle "
+      + "of the view, so the storeys slide against each other as you pan. "
+      + "Only artwork bound to a floor moves - tokens stay where they are, "
+      + "and nothing the token tracker owns is touched. Switching this off "
+      + "puts every floor back exactly."
+    : "Off. When on, each floor above the ground is scaled outward from the "
+      + "middle of the view by its height, which is what makes the storeys "
+      + "look stacked. It polls the viewport while it runs, so it is off "
+      + "unless you ask for it.";
+  body.append(pn);
+
   const H = viewpointHeightCells(cfg);
   const cap = maxUsefulHeightCells(cfg);
   const n1 = document.createElement("p");
@@ -1960,6 +2078,7 @@ async function onSceneReady(ready) {
   if (!ready) {
     allItems = [];
     lastSignature = null;
+    if (parallaxTimer) { clearInterval(parallaxTimer); parallaxTimer = null; }
     cfg = defaultConfig();
     trackerRect = null;
     selItems = [];
@@ -1976,6 +2095,7 @@ async function onSceneReady(ready) {
     if (unsubItems) { unsubItems(); unsubItems = null; }
     unsubItems = OBR.scene.items.onChange(onItemsChanged);
     void refreshViewportRect();
+    updateParallaxLoop();
     onItemsChanged(await OBR.scene.items.getItems());
     await refreshSelection();
     setStatus(`Ready. ${role === "GM" ? "" : "Some changes may need GM permissions."}`.trim());

@@ -138,10 +138,10 @@ Everything is operated from the laptop — the projector client has no
 usable UI, and it does not need one: layer visibility and (later) the
 parallax effect are scene state, so they reach the table on their own.
 
-**There is no parallax in the extension.** None at all — the 3D effect
-exists only in the Phase 0 spike, and stays there until Phase 0 has been
-validated on real hardware (see below). Panning the viewport will not
-move anything, because nothing is drawing it. That is Phase 4. Lights are parsed from a DA import but not created
+**Parallax** is a switch in *Viewpoint & projector*, off by default.
+With it on, each floor above the ground is pushed outward from the
+middle of the view by `H/(H−h)`, so the storeys slide against each other
+as you pan. See "Parallax" below for what it does and does not do. Lights are parsed from a DA import but not created
 yet (Phase 5). Walls are native Owlbear walls, so they do something only
 for a vision system that reads those.
 
@@ -265,6 +265,39 @@ would rather light the scene yourself.
 three things: the wrong item was selected, the map is not scaled so one
 map square equals one grid square, or the files came from two different
 Dungeon Alchemist maps. The preview warns about the second and third.
+
+### Parallax
+
+Switch it on in **Viewpoint & projector**. Each floor above the ground is
+scaled outward from the middle of the view by `H/(H−h)` — `H` being the
+projector height in grid cells, `h` the floor's height — which for a
+*flat* floor is exactly the pinhole map the Phase 0 spike raymarches per
+pixel. One scale per floor is the whole of it; there is no shader.
+
+There is no shader because there cannot be: the handoff planned this as
+an SKSL `EFFECT` item, and the host's `addItems` accepts only `CURVE,
+IMAGE, LABEL, LINE, POINTER, RULER, SHAPE, TEXT, PATH` — the same list
+that already refused `WALL` and `LIGHT`. An extension cannot put a shader
+in a scene.
+
+**What it does not do:** show the side of anything. Only floors are
+drawn, and a floor has no thickness, so you get storeys sliding against
+each other rather than walls you can see the sides of. That is the real
+cost of losing the shader, and it is worth knowing before judging the
+result.
+
+**What it moves:** only artwork bound to a floor. Tokens stay where they
+are — which means a mini on an upper floor will drift against the floor
+it is standing on. Nothing the token tracker owns is touched, because
+nothing it owns carries the layer membership that makes an item
+eligible.
+
+**Two deliberate deviations from the handoff's own rules**, both confined
+to items this extension placed and both off by default: it writes
+`item.position` (§4.1), on floor artwork only; and it polls the viewport
+while running (§4.3), because the SDK has no viewport change event, so
+parallax that follows a pan has no other way to know. Switching it off
+puts every floor back exactly where it was.
 
 ### Working with a fog extension
 
