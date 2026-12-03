@@ -1453,12 +1453,47 @@ function renderLighting() {
 
   const glowRow = document.createElement("div");
   glowRow.className = "row";
-  glowRow.append(check("Flickering glow", lg.glow,
+  glowRow.append(check("Light and shadow (flickering glow)", lg.glow,
     (v) => saveConfig((c) => { c.lighting.glow = v; })));
   body.append(glowRow);
 
   if (lg.glow) {
     const pct = (v) => `${Math.round(v * 100)}%`;
+
+    /* FIRST, because it is the setting that decides whether any of the
+     * others look like light. A lamp drawn onto artwork that is already
+     * fully lit can only wash it out, whatever it is blended with; what
+     * reads as a lit room is the floor away from the lamp being dark. */
+    body.append(
+      slider("Unlit floor darkness", lg.ambient,
+        { min: 0, max: 0.9, step: 0.05, fmt: pct },
+        (v) => saveConfig((c) => { c.lighting.ambient = v; })));
+
+    const amb = document.createElement("div");
+    amb.className = "row";
+    const ambLab = document.createElement("label");
+    ambLab.className = "grow";
+    ambLab.textContent = "Shadow colour";
+    const ambIn = document.createElement("input");
+    ambIn.type = "color";
+    ambIn.value = lg.ambientTint;
+    ambIn.addEventListener("change", () =>
+      saveConfig((c) => { c.lighting.ambientTint = ambIn.value; }));
+    amb.append(ambLab, ambIn);
+    body.append(amb);
+
+    const ambNote = document.createElement("p");
+    ambNote.className = "note";
+    ambNote.textContent = lg.ambient > 0
+      ? "The floor is dimmed towards this colour and each lamp lifts its "
+        + "own pool back out of it - which is what makes a room look lit "
+        + "rather than painted over. Cool here against warm lamps is what "
+        + "makes either read as a colour."
+      : "Off, so the lamps can only add light to a floor that is already "
+        + "fully lit, and will look like patches laid on top. Raise this "
+        + "and they become light.";
+    body.append(ambNote);
+
     body.append(
       slider("Brightness", lg.brightness, { min: 0, max: 2, step: 0.1, fmt: pct },
         (v) => saveConfig((c) => { c.lighting.brightness = v; })),
@@ -1520,7 +1555,8 @@ function renderLighting() {
     st.textContent = !glowState
       ? "Waiting for the background page to report in."
       : glowState.ok
-        ? `Drawing ${glowState.count} glow${glowState.count === 1 ? "" : "s"}.`
+        ? `Drawing ${glowState.count} glow${glowState.count === 1 ? "" : "s"}`
+          + `${glowState.ambient ? " over the dimmed floor." : "."}`
         : `The glow could not be drawn: ${glowState.error}`;
     body.append(st);
   }

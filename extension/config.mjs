@@ -212,6 +212,24 @@ export function defaultConfig() {
       /* 0 is a steady lamp, 1 is a guttering candle. */
       flicker: 0.45,
       speed: 1,
+      /* HOW DARK THE UNLIT FLOOR IS, and the single most important
+       * setting here.
+       *
+       * A lamp drawn onto the map cannot make a room look lit, whatever
+       * it is blended with: Dungeon Alchemist's artwork is already
+       * rendered fully lit, so adding light to it only washes it towards
+       * white. What reads as "lit by that lamp" is the CONTRAST -- the
+       * floor away from it being dark.
+       *
+       * So the map is darkened first, and the lamps brighten their own
+       * pools back out of it. 0 switches the darkening off and leaves
+       * just a glow, which is what this looked like before. */
+      ambient: 0.55,
+      /* The colour the unlit floor takes. Cool, because warm lamplight
+       * against a cool shadow is what makes either read as a colour at
+       * all; a neutral grey shadow under a warm lamp just looks
+       * underexposed. */
+      ambientTint: "#1d2742",
       /* null means every lamp keeps the colour the file gave it, which
        * for Dungeon Alchemist is a warm candle white. */
       tint: null,
@@ -289,7 +307,7 @@ function normaliseRect(r) {
 function normaliseLighting(raw, d) {
   const r = (raw && typeof raw === "object") ? raw : {};
   const { emit, glow, brightness, radius, flicker, speed, tint, shadows,
-          ...rest } = r;
+          ambient, ambientTint, ...rest } = r;
   const span = (v, lo, hi, dflt) => {
     const n = num(v);
     if (n === null) return dflt;
@@ -305,6 +323,9 @@ function normaliseLighting(raw, d) {
     speed: span(speed, 0.1, 5, d.speed),
     tint: typeof tint === "string" && HEX.test(tint) ? tint : null,
     shadows: bool(shadows, d.shadows),
+    ambient: span(ambient, 0, 0.9, d.ambient),
+    ambientTint: typeof ambientTint === "string" && HEX.test(ambientTint)
+      ? ambientTint : d.ambientTint,
   };
 }
 

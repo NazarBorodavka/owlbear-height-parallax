@@ -1163,18 +1163,38 @@ check("switching it off strips the vision keys back out",
  * EFFECT items live in scene.local on each client and are built by the
  * background page, which this harness does not run. What IS worth
  * checking is that the controls exist and write what they claim to. */
-lightCheck(/Flickering glow/).querySelector("input").click();
+lightCheck(/light and shadow/i).querySelector("input").click();
 await waitFor("the glow settings to appear",
   () => document.querySelectorAll('#lightBody input[type=range]').length >= 4);
-check("the glow has brightness, size, flicker and speed",
-      document.querySelectorAll("#lightBody input[type=range]").length === 4);
-const ranges = [...document.querySelectorAll("#lightBody input[type=range]")];
-ranges[0].value = "1.5";
-ranges[0].dispatchEvent(new Event("input"));
-await waitFor("the brightness to be saved",
-  () => normaliseConfig(mock.store.metadata[CONFIG_KEY]).lighting.brightness === 1.5);
+check("the glow has darkness, brightness, size, flicker and speed",
+      document.querySelectorAll("#lightBody input[type=range]").length === 5,
+      `${document.querySelectorAll("#lightBody input[type=range]").length} sliders`);
+const slid = (label) => [...document.querySelectorAll("#lightBody .row")]
+  .find((r) => r.querySelector("input[type=range]")
+               && label.test(r.textContent))
+  .querySelector("input[type=range]");
+const drag = async (label, value, read) => {
+  const r = slid(label);
+  r.value = String(value);
+  r.dispatchEvent(new Event("input"));
+  await waitFor(`${label} to be saved`,
+    () => read(normaliseConfig(mock.store.metadata[CONFIG_KEY]).lighting) === value);
+};
+await drag(/Brightness/, 1.5, (l) => l.brightness);
 check("and dragging one saves it, so it can be tuned while watching the table",
       normaliseConfig(mock.store.metadata[CONFIG_KEY]).lighting.brightness === 1.5);
+
+/* The setting the rest of them depend on. A lamp drawn onto artwork that
+ * is already fully lit can only wash it out; what makes a room read as
+ * lit is the floor away from the lamp being dark. */
+await drag(/Unlit floor darkness/, 0, (l) => l.ambient);
+check("turning the darkness off says so, rather than looking broken",
+      /will look like patches laid on top/.test($("#lightBody").textContent),
+      $("#lightBody").textContent.slice(-240));
+await drag(/Unlit floor darkness/, 0.7, (l) => l.ambient);
+check("and turning it up explains what it is doing instead",
+      /lifts its own pool back out of it/.test($("#lightBody").textContent),
+      $("#lightBody").textContent.slice(-240));
 check("the lamps are selectable, since there is nothing on the map to click",
       [...document.querySelectorAll("#lightBody button")]
         .some((b) => /Select this floor's lamps/.test(b.textContent)));

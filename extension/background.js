@@ -22,14 +22,25 @@ import {
 } from "./config.mjs";
 import { activeFloorSlot } from "./smoke.mjs";
 import {
-  GLOW_SKSL, GLOW_CHANNEL, planGlows, diffGlows, geometrySegments,
+  GLOW_SKSL, GLOW_CHANNEL, GLOW_BLEND, AMBIENT_SKSL, AMBIENT_BLEND,
+  planGlows, planAmbient, diffGlows, geometrySegments,
 } from "./lightfx.mjs";
 
 /* Above the map and below everything else, so the light pools on the
  * floor rather than washing over the minis standing in it -- and, more
  * importantly, below FOG, so a lamp in a room nobody has explored is
- * covered by the fog like everything else in that room. */
+ * covered by the fog like everything else in that room.
+ *
+ * It is also what keeps the minis READABLE. The darkness is drawn here
+ * too, so it dims the floor and not the tokens standing on it; a
+ * physically honest version would dim both and would be worse to play
+ * with on a projector. */
 const GLOW_LAYER = "DRAWING";
+
+/* The darkness first, every lamp over it. These are the two halves of
+ * one effect and the order between them is the whole trick, so it is
+ * pinned rather than left to the host's own stacking. */
+const Z = { ambient: 0, glow: 1 };
 
 let cfg = defaultConfig();
 let items = [];
@@ -46,24 +57,41 @@ let busy = false;
 let pending = false;
 
 function build(g) {
+  const ambient = g.kind === "ambient";
   return buildEffect()
     .effectType("STANDALONE")
-    .sksl(GLOW_SKSL)
+    .sksl(ambient ? AMBIENT_SKSL : GLOW_SKSL)
     .uniforms(g.uniforms)
     .position(g.position)
     .width(g.width)
     .height(g.height)
-    /* Additive: a lamp brightens the floorboards under it. Drawn over
-     * normally it would instead tint them towards the flame's colour,
-     * which looks like a sheet of orange cellophane rather than light. */
-    .blendMode("PLUS")
+    // MULTIPLY down, SCREEN back up. See the note in lightfx.mjs: they
+    // are chosen as a pair, and neither does the job on its own.
+    .blendMode(ambient ? AMBIENT_BLEND : GLOW_BLEND)
     .layer(GLOW_LAYER)
+    .zIndex(ambient ? Z.ambient : Z.glow)
     .locked(true)
     .disableHit(true)
     .disableAutoZIndex(true)
     .visible(true)
-    .name("Lamp glow")
+    .name(ambient ? "Unlit floor" : "Lamp glow")
     .build();
+}
+
+/* The map's extent, which is what the darkness has to cover.
+ *
+ * Measured off the MAP-layer items rather than taken from the import,
+ * because this page never sees an import -- it comes up on a scene that
+ * already exists, possibly on someone else's machine. */
+async function readMapRect(mapIds) {
+  if (!mapIds.length) return null;
+  try {
+    const b = await OBR.scene.items.getItemBounds(mapIds);
+    if (!b || !(b.width > 0) || !(b.height > 0)) return null;
+    return { x: b.min.x, y: b.min.y, width: b.width, height: b.height };
+  } catch {
+    return null;
+  }
 }
 
 /* The lamps this client should be drawing, and the walls that shadow
@@ -80,6 +108,8 @@ function current() {
   });
   return {
     markers,
+    mapIds: items.filter((it) => it.layer === "MAP" && it.visible !== false)
+      .map((it) => it.id),
     segments: layer && cfg.lighting.shadows
       ? geometrySegments(layer.geometry) : [],
   };
@@ -89,8 +119,9 @@ function current() {
  * does. The hot path is a token being dragged across the map, which
  * emits a change per frame and must not cost a replanning of every lamp
  * -- the token is not a lamp and cannot have moved one. */
-function signature({ markers, segments }) {
-  let s = `${dpi}|${JSON.stringify(cfg.lighting)}|${segments.length}|`;
+function signature({ markers, segments, mapIds }) {
+  let s = `${dpi}|${JSON.stringify(cfg.lighting)}|${segments.length}`
+        + `|${mapIds.join(",")}|`;
   for (const m of markers) {
     s += `${m.id}@${Math.round(m.position.x)},${Math.round(m.position.y)}`
        + `:${JSON.stringify(m.metadata[LIGHT_KEY])};`;
@@ -106,8 +137,16 @@ async function apply() {
     const sig = signature(now);
     if (sig !== lastSig) {
       lastSig = sig;
-      const plan = planGlows(now.markers,
-        { lighting: cfg.lighting, dpi, segments: now.segments });
+      /* The darkness is planned from the map's bounds, which is one more
+       * round trip -- so it is only measured once the signature says
+       * something changed, not on every item event. */
+      const ambient = cfg.lighting.glow && cfg.lighting.ambient > 0
+        ? planAmbient(await readMapRect(now.mapIds), cfg.lighting) : null;
+      const plan = [
+        ...(ambient ? [ambient] : []),
+        ...planGlows(now.markers,
+          { lighting: cfg.lighting, dpi, segments: now.segments }),
+      ];
       const { add, remove, next } = diffGlows(plan, shown);
 
       const stale = remove.map((id) => effectOf.get(id)).filter(Boolean);
@@ -120,7 +159,8 @@ async function apply() {
         add.forEach((g, i) => effectOf.set(g.of, built[i].id));
       }
       shown = next;
-      report({ ok: true, count: shown.size });
+      report({ ok: true, count: shown.size - (ambient ? 1 : 0),
+               ambient: !!ambient });
     }
   } catch (e) {
     /* Reported rather than only logged. "The lamps are not glowing" has

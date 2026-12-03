@@ -82,6 +82,90 @@ export function parseLightColour(raw) {
 
 const WARM = { r: 1, g: 0.92, b: 0.75 };   // when a file gave no colour
 
+/* ------------------------------------------------------------------ */
+/* Blending: how light gets onto the map                               */
+/* ------------------------------------------------------------------ */
+/* THE PAIR, and why it is a pair.
+ *
+ * The first attempt blended each lamp with PLUS -- straight additive,
+ * which is what light physically does. It looked like a translucent
+ * patch laid on top rather than a lit room, and the reason is not the
+ * blend mode: Dungeon Alchemist's floor artwork is already rendered
+ * fully lit, so there is no darkness for a lamp to push back. Adding
+ * light to an already-bright floor can only wash it towards white, and
+ * washing out the floorboards is exactly what "a translucent layer on
+ * top" looks like.
+ *
+ * What makes a room read as lit by a lamp is the contrast with the floor
+ * away from it. So there are two effects, and the modes are chosen to be
+ * each other's inverse:
+ *
+ *   MULTIPLY   one map-wide effect, drawn first, scaling the whole floor
+ *              down towards a cool shadow colour. This is the darkness.
+ *   SCREEN     each lamp, drawn over it, lifting its own pool back out.
+ *
+ * SCREEN rather than PLUS because it saturates instead of clipping --
+ * 1-(1-a)(1-b) approaches white without ever overshooting it, so the
+ * centre of a bright lamp keeps some of the floor's texture where PLUS
+ * flattens it to a white disc. And rather than COLOR_DODGE, which is the
+ * exact arithmetic inverse of MULTIPLY and preserves texture perfectly,
+ * but divides by (1 - source): with the darkening turned off it blows
+ * any bright floor straight to white, and one slider at zero should not
+ * be able to make the map unreadable.
+ */
+export const AMBIENT_BLEND = "MULTIPLY";
+export const GLOW_BLEND = "SCREEN";
+
+/* The colour the map is multiplied by where no lamp reaches.
+ *
+ * White at ambient 0 -- multiplying by white is the identity, so the
+ * setting switches itself off cleanly rather than needing the effect to
+ * be conditional somewhere else. */
+export function ambientColour(lighting) {
+  const t = parseLightColour(lighting.ambientTint) || { r: 0.1, g: 0.15, b: 0.26 };
+  const k = Math.min(1, Math.max(0, lighting.ambient));
+  return {
+    r: 1 - (1 - t.r) * k,
+    g: 1 - (1 - t.g) * k,
+    b: 1 - (1 - t.b) * k,
+  };
+}
+
+/* A flat multiply over the map.
+ *
+ * An EFFECT for one constant colour looks like overkill -- a SHAPE would
+ * draw a rectangle too -- but a shape has no blend mode. MULTIPLY is the
+ * whole point, so it has to be an effect. */
+export const AMBIENT_SKSL = `
+uniform vec2 size;
+uniform vec3 shade;
+
+half4 main(float2 coord) {
+  // Opaque, so the blend is a plain src*dst and the alpha term drops out.
+  return vec4(shade, 1.0);
+}
+`;
+
+/* The darkness, or null when there is none to draw.
+ *
+ * `rect` is the map's extent in scene units. Null when the scene has no
+ * map item to measure, in which case there is nothing to darken.
+ */
+export function planAmbient(rect, lighting) {
+  if (!lighting.glow || !(lighting.ambient > 0)) return null;
+  if (!rect || !(rect.width > 0) || !(rect.height > 0)) return null;
+  if (![rect.x, rect.y].every(Number.isFinite)) return null;
+  const shade = ambientColour(lighting);
+  return {
+    of: "ambient",
+    kind: "ambient",
+    position: { x: rect.x, y: rect.y },
+    width: rect.width,
+    height: rect.height,
+    uniforms: [{ name: "shade", value: { x: shade.r, y: shade.g, z: shade.b } }],
+  };
+}
+
 /* Dungeon Alchemist's intensity is on a scale of its own -- 3 for a
  * candle, 6 for a hearth, with nothing to say where the top is. Dividing
  * by 6 puts the brightest lamp it writes at full strength and a candle
@@ -345,6 +429,7 @@ export function glowFor(marker, { lighting, dpi, segments = [] }) {
 
   return {
     of: marker.id,
+    kind: "glow",
     // A standalone effect "takes the width, height and position values of
     // the item and draws a rectangle", so position is the rectangle's
     // corner and the lamp is at its middle.

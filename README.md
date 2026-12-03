@@ -453,13 +453,37 @@ are reconciled, and never written again.
 Lamps also get the same per-floor treatment the walls do: the floor being
 shown has its lamps in the scene and no other floor does.
 
-**Flickering glow** is the atmospheric half, and it is this extension's
+**Light and shadow** is the atmospheric half, and it is this extension's
 own rather than a fog extension's. Each lamp gets an `EFFECT` item
 carrying a fragment shader (SKSL, Skia's shading language), which Owlbear
 re-renders every frame with an advancing `time` uniform — so it can
 animate with no item writes and no polling. The flicker is smoothed value
 noise plus a faster ripple, seeded per lamp so two sconces on one wall do
 not pulse in lockstep.
+
+**It is two effects, and that is the point.** The first version blended
+each lamp additively and looked like a translucent patch laid on the map
+rather than a lit room — and the blend mode was not the problem. Dungeon
+Alchemist's floor artwork is already rendered fully lit, so there is no
+darkness for a lamp to push back, and adding light to a bright floor can
+only wash it towards white. What reads as *lit by that lamp* is the
+contrast with the floor away from it.
+
+So the floor is dimmed first — one map-wide effect, blended `MULTIPLY`
+towards a cool shadow colour — and each lamp is blended `SCREEN` over it,
+lifting its own pool back out. The two modes are chosen as a pair:
+`SCREEN` rather than `PLUS` because it saturates instead of clipping, so
+a bright lamp's centre keeps some floorboard texture; and rather than
+`COLOR_DODGE`, which is `MULTIPLY`'s exact inverse and preserves texture
+perfectly, but divides by `1 − source` and would blow a bright floor
+straight to white the moment the darkness slider reached zero.
+
+**Unlit floor darkness** is therefore the setting the others depend on,
+and it is first in the section. At zero the lamps are back to being
+patches on a lit floor, and the panel says so. The dimming is on the
+`DRAWING` layer, so it covers the floor and not the minis standing on it
+— a physically honest version would dim both and would be worse to play
+with on a projector.
 
 Owning the shader also means owning the occlusion. The floor's wall
 segments are already kept in the save format, so the nearest twelve are
@@ -469,10 +493,10 @@ above the map, below the minis standing in the light, and below fog, so a
 lamp in a room nobody has explored stays covered like everything else in
 it.
 
-Four sliders scale what the file said rather than replacing it:
-brightness, size, flicker and flicker speed, with the reach and
-brightness the file gave shown underneath so they read as multipliers of
-something real. The colour picker overrides every lamp's own colour for a
+Below the darkness, four sliders scale what the file said rather than
+replacing it: brightness, size, flicker and flicker speed, with the reach
+and brightness the file gave shown underneath so they read as multipliers
+of something real. The colour picker overrides every lamp's own colour for a
 scene that wants a mood; **From file** gives them back.
 
 Worth knowing:

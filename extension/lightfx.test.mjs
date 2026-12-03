@@ -15,6 +15,7 @@ import {
   parseLightColour, lightBrightness, lightRadius, seedFrom,
   geometrySegments, occludersFor, glowFor, planGlows, diffGlows,
   GLOW_SKSL, MAX_OCCLUDERS,
+  AMBIENT_SKSL, AMBIENT_BLEND, GLOW_BLEND, ambientColour, planAmbient,
 } from "./lightfx.mjs";
 import { LIGHT_KEY, defaultConfig, normaliseConfig } from "./config.mjs";
 
@@ -225,4 +226,89 @@ test("a wall moving into reach changes the plan", () => {
     ...base, segments: [[{ x: 1000, y: 700 }, { x: 1400, y: 700 }]],
   }), open.next);
   assert.deepEqual(walled.add.map((g) => g.of), ["lamp-1"]);
+});
+
+/* ------------------------------------------------------------------ */
+/* The darkness, which is what makes the lamps read as light            */
+/* ------------------------------------------------------------------ */
+/* The first version blended each lamp additively onto the map and looked
+ * like a translucent patch laid on top. The blend mode was not the
+ * problem: Dungeon Alchemist's floor artwork is already rendered fully
+ * lit, so there is no darkness for a lamp to push back, and adding light
+ * to a bright floor can only wash it towards white. */
+const RECT = { x: 100, y: 200, width: 3000, height: 2000 };
+
+test("the two blend modes are each other's inverse", () => {
+  // MULTIPLY scales the floor down, SCREEN lifts each lamp's pool back
+  // out of it. Either alone is the thing that looked wrong.
+  assert.equal(AMBIENT_BLEND, "MULTIPLY");
+  assert.equal(GLOW_BLEND, "SCREEN");
+});
+
+test("no darkening is multiplying by white, exactly", () => {
+  /* The setting has to switch itself off cleanly: multiplying by white is
+   * the identity, so nothing downstream needs a special case for zero.
+   * Anything less than white would tint the whole map at the bottom of
+   * the slider's travel. */
+  const c = ambientColour(lighting({ ambient: 0 }));
+  assert.deepEqual(c, { r: 1, g: 1, b: 1 });
+});
+
+test("darkening dims towards the shadow colour, and stays cool", () => {
+  const c = ambientColour(lighting({ ambient: 0.55 }));
+  assert.ok(c.r < 1 && c.r > 0, JSON.stringify(c));
+  // Cool: the floor keeps more blue than red, so warm lamps read as warm
+  // against it. A neutral grey shadow under a warm lamp just looks
+  // underexposed.
+  assert.ok(c.b > c.r, JSON.stringify(c));
+  // Fully dark is still not black -- the map has to stay legible to the
+  // GM, who is looking at rooms no token has lit.
+  assert.ok(ambientColour(lighting({ ambient: 0.9 })).r > 0, "never truly black");
+});
+
+test("the darkness covers the map and nothing else", () => {
+  const a = planAmbient(RECT, lighting());
+  assert.equal(a.kind, "ambient");
+  assert.deepEqual(a.position, { x: 100, y: 200 });
+  assert.equal(a.width, 3000);
+  assert.equal(a.height, 2000);
+});
+
+test("no map to measure, or no darkening asked for, means none drawn", () => {
+  assert.equal(planAmbient(null, lighting()), null);
+  assert.equal(planAmbient({ x: 0, y: 0, width: 0, height: 10 }, lighting()), null);
+  assert.equal(planAmbient({ x: NaN, y: 0, width: 10, height: 10 }, lighting()), null);
+  assert.equal(planAmbient(RECT, lighting({ ambient: 0 })), null);
+  // And not while the whole thing is switched off.
+  assert.equal(planAmbient(RECT, lighting({ glow: false })), null);
+});
+
+test("the ambient shader declares exactly what it is passed", () => {
+  // Same trap as the glow's: Skia rejects a read of an undeclared
+  // uniform, and the effect then silently does not draw.
+  const declared = new Set(
+    [...AMBIENT_SKSL.matchAll(/uniform\s+\w+\s+(\w+)\s*;/g)].map((m) => m[1]));
+  declared.delete("size");                       // the host's own
+  assert.deepEqual([...declared],
+                   planAmbient(RECT, lighting()).uniforms.map((u) => u.name));
+});
+
+test("the darkness is opaque, so the blend is a plain multiply", () => {
+  /* MULTIPLY with a translucent source is src*dst + src*(1-dst.a) +
+   * dst*(1-src.a) -- the extra terms lighten it back towards the
+   * original and the slider stops meaning anything. */
+  assert.match(AMBIENT_SKSL, /return vec4\(shade, 1\.0\);/);
+});
+
+test("the darkness and the lamps diff together", () => {
+  // They are two halves of one effect, so they have to be added and
+  // removed as one -- a floor dimmed with the lamps missing is a black
+  // map, which is worse than no lighting at all.
+  const opts = { lighting: lighting(), dpi: 150, segments: [] };
+  const plan = [planAmbient(RECT, opts.lighting), ...planGlows([lamp()], opts)];
+  const first = diffGlows(plan, new Map());
+  assert.deepEqual(first.add.map((g) => g.of), ["ambient", "lamp-1"]);
+
+  const off = diffGlows([], first.next);
+  assert.deepEqual(off.remove.sort(), ["ambient", "lamp-1"]);
 });
