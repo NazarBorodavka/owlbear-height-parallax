@@ -859,6 +859,21 @@ const fogPaths = () => [...mock.store.items.values()]
 
 /* Fog is a switch, not a button: the shape changes with the floor, so a
  * button would be one you had to remember to press. */
+/* Only Owlbear's own fog can be generated. Smoke persists no fog
+ * regions -- a scan of a scene with its fog fully set up shows vision
+ * lines, vision tokens, per-user colours and a scene id, nothing else --
+ * so fog generated under it would be fog nothing could reveal. */
+check("the building-fog switch is not offered under Smoke",
+      ![...document.getElementById("fogBody").querySelectorAll("label")]
+        .some((l) => /Fog the building/.test(l.textContent)),
+      document.getElementById("fogBody").textContent.slice(0, 160));
+await saveCfg((c) => { c.fogSystem = "fog"; });
+await waitFor("the switch to appear for Dynamic Fog", () => {
+  const fb = document.getElementById("fogBody");
+  return [...fb.querySelectorAll("label")]
+    .some((l) => /Fog the building/.test(l.textContent));
+});
+
 // Re-queried each time: the section re-renders on every change, so a
 // node held across one is detached and clicking it does nothing.
 const fogSwitch = () => {
@@ -895,6 +910,8 @@ check("switching it off removes what it made and leaves hand-drawn fog alone",
       !!itemById("my-fog"), "hand-drawn fog must survive");
 check("and puts the scene's fog fill back as it was",
       mock.store.fogFilled === false, String(mock.store.fogFilled));
+await saveCfg((c) => { c.fogSystem = "smoke"; });
+await tick();
 
 /* --- the fog colour follows the floor ------------------------------ */
 /* Owlbear's fog is a single colour -- FogStyle is {color, strokeWidth},

@@ -311,10 +311,16 @@ flag. `FogStyle` is `{color, strokeWidth}` — **no texture, no image** —
 and there is no fog item type in the SDK at all. So "the fog looks like
 the roof" is not something an extension can ask Owlbear for.
 
-**Fog the building only** generates fog that covers the floor being
-shown and leaves the outdoors clear, then turns fog fill off so only
-what is drawn is fogged. **Clear it** removes what was generated and
-leaves fog you drew yourself alone.
+**Fog the building, leave the outdoors clear** is a switch in *Fog &
+vision*. It fogs the floor being shown, follows it as you switch floors,
+and puts your fog fill back when you turn it off.
+
+**It is only offered with Dynamic Fog.** Smoke & Spectre keeps no fog
+regions — a scan of a scene with its fog fully set up shows vision
+lines, vision flags on tokens, per-user colours and a scene id, and no
+fog geometry at all. Its fog is worked out from vision as you play and
+never reads a region anything else writes, so fog generated here would
+be fog nothing could ever reveal. That is why tokens never uncovered it.
 
 A fog region turns out to be an ordinary `PATH` on the `FOG` layer with
 no metadata of its own — the same for Owlbear's fog and for Smoke — so

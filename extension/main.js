@@ -953,7 +953,13 @@ async function syncBuildingFog() {
   if (!mayWriteVisibility() || applyingFog) return;
   const mine = allItems.filter((it) => it.metadata && it.metadata[FOG_KEY]);
   const slot = activeFloorSlot(cfg.layers);
-  const want = !!cfg.buildingFog && slot !== null;
+  /* Owlbear's own fog only. Smoke persists no fog regions -- a scan of a
+   * scene with its fog fully set up shows vision lines, vision tokens,
+   * per-user colours and a scene id, and nothing else -- so its fog is
+   * computed at runtime from vision and never reads a region anyone
+   * else writes. Generating Owlbear fog paths under Smoke produces fog
+   * that nothing can reveal, which is worse than no feature. */
+  const want = !!cfg.buildingFog && cfg.fogSystem !== "smoke" && slot !== null;
   const already = mine.length
     && mine.every((it) => it.metadata[FOG_KEY].layer === slot);
   if (!want && !mine.length) return;
@@ -1226,6 +1232,20 @@ function renderFog() {
       + "re-import."
     : "Every portal is imported as a door, whatever its state.";
   body.append(winNote);
+
+  /* Offered only where it can work. Under Smoke the switch is not shown
+   * at all rather than shown and inert: Smoke persists no fog regions,
+   * so generated fog would be fog nothing could ever reveal. */
+  if (cfg.fogSystem === "smoke") {
+    const bf = document.createElement("p");
+    bf.className = "note";
+    bf.textContent = "Fogging just the building is not offered with Smoke. "
+      + "Smoke keeps no fog regions of its own - its fog is worked out from "
+      + "vision as you play - so fog generated here would be fog nothing "
+      + "could reveal. It is available with Dynamic Fog.";
+    body.append(bf);
+    return;
+  }
 
   const bfRow = document.createElement("div");
   bfRow.className = "row";

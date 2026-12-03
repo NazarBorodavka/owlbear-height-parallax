@@ -598,6 +598,19 @@ the user rather than quietly scoping it down:
   for the GM. On a player's screen, and therefore on the projector, they
   are simply absent.
 
+  **Smoke keeps NO fog regions (2026-12-03).** A scan of a scene with its
+  fog fully set up returns, under its namespace, only: vision lines on
+  CURVEs, vision flags on token IMAGEs, a `USER-<id>` entry per
+  connected player, and a `sceneId`. No fog geometry of any kind.
+
+  So its fog is computed at runtime from vision and never reads a region
+  anything else writes, and the "fog the building, clear the outdoors"
+  feature cannot work under it — the generated paths are Owlbear's own
+  fog, which Smoke neither reads nor reveals. That is why tokens never
+  uncovered it. The switch is therefore offered only when the fog system
+  is Dynamic Fog; under Smoke the panel says why rather than showing an
+  inert control.
+
   **Token vision (2026-12-03).** Smoke flags a token's vision on the
   token itself:
 
