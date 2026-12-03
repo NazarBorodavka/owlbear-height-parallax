@@ -160,14 +160,11 @@ export function defaultConfig() {
      * as a window from the file. Switch this off and every portal is
      * imported as a door, which is the old behaviour. */
     windowsFromOpenPortals: true,
-    /* Fog that covers the floor being shown and leaves the outdoors
-     * clear, regenerated whenever the floor changes. Off by default: it
-     * turns the scene's fog fill off, which is not a change to make
-     * without being asked. */
+    /* Reveals everything outside the shown floor's walls, so only the
+     * rooms are left under fog for tokens to explore. Regenerated
+     * whenever the floor changes. The scene's own `filled` setting is
+     * never touched. */
     buildingFog: false,
-    /* What `filled` was before buildingFog took it over, so switching it
-     * off puts the scene back rather than guessing. */
-    fogFilledBefore: null,
     projector: {
       // A projector client following this view through Sync View is the
       // arrangement this project actually uses.
@@ -258,7 +255,7 @@ export function normaliseConfig(raw) {
   const d = defaultConfig();
   if (!raw || typeof raw !== "object") return d;
   const { version, projector, layers, fogSystem, parallax,
-          windowsFromOpenPortals, buildingFog, fogFilledBefore, ...rest } = raw;
+          windowsFromOpenPortals, buildingFog, ...rest } = raw;
   const p = (projector && typeof projector === "object") ? projector : {};
   const { source, useTrackerExtensionRect, manualRect, heightCm, cellMm,
           ...prest } = p;
@@ -289,7 +286,6 @@ export function normaliseConfig(raw) {
     parallax: bool(parallax, d.parallax),
     windowsFromOpenPortals: bool(windowsFromOpenPortals, d.windowsFromOpenPortals),
     buildingFog: bool(buildingFog, d.buildingFog),
-    fogFilledBefore: typeof fogFilledBefore === "boolean" ? fogFilledBefore : null,
     projector: {
       ...prest,
       source: src,

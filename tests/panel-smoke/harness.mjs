@@ -859,43 +859,35 @@ const fogPaths = () => [...mock.store.items.values()]
 
 /* Fog is a switch, not a button: the shape changes with the floor, so a
  * button would be one you had to remember to press. */
-/* Only Owlbear's own fog can be generated. Smoke persists no fog
- * regions -- a scan of a scene with its fog fully set up shows vision
- * lines, vision tokens, per-user colours and a scene id, nothing else --
- * so fog generated under it would be fog nothing could reveal. */
-check("the building-fog switch is not offered under Smoke",
-      ![...document.getElementById("fogBody").querySelectorAll("label")]
-        .some((l) => /Fog the building/.test(l.textContent)),
-      document.getElementById("fogBody").textContent.slice(0, 160));
-await saveCfg((c) => { c.fogSystem = "fog"; });
-await waitFor("the switch to appear for Dynamic Fog", () => {
-  const fb = document.getElementById("fogBody");
-  return [...fb.querySelectorAll("label")]
-    .some((l) => /Fog the building/.test(l.textContent));
-});
-
-// Re-queried each time: the section re-renders on every change, so a
-// node held across one is detached and clicking it does nothing.
+/* The shape generated is the OUTDOORS, not the building. With the
+ * scene's fog filled, a fog region is an area that has been REVEALED --
+ * the map starts covered and vision uncovers it -- so fogging the
+ * building fogs what is already fogged and reveals nothing, while
+ * revealing the outdoors leaves the rooms under dynamic fog for tokens
+ * to explore. Getting that backwards is why nothing could be revealed. */
 const fogSwitch = () => {
+  // Re-queried each time: the section re-renders on every change, so a
+  // node held across one is detached and clicking it does nothing.
   const fb = document.getElementById("fogBody");
   const lab = fb && [...fb.querySelectorAll("label")]
-    .find((l) => /Fog the building/.test(l.textContent));
+    .find((l) => /Reveal the outdoors/.test(l.textContent));
   return lab && lab.querySelector("input");
 };
-(await waitFor("the building-fog switch", fogSwitch)).click();
-await waitFor("the fog to be generated", () => fogPaths().length > 0);
+const fogFillBefore = mock.store.fogFilled;
+(await waitFor("the outdoors switch", fogSwitch)).click();
+await waitFor("the fog region to be generated", () => fogPaths().length > 0);
 const fp = fogPaths()[0];
 check("fog is generated as a plain path on the fog layer",
       fp.type === "PATH" && fp.layer === "FOG" && fp.name === "Fog Path",
       `${fp.type}/${fp.layer}/${fp.name}`);
-check("it traces the building, not the whole map",
-      Array.isArray(fp.commands) && fp.commands.length >= 4
-      && fp.commands[0][0] === 0,
-      JSON.stringify(fp.commands && fp.commands.slice(0, 2)));
-/* `filled` decides which side is fogged: with the map filled, paths are
- * the holes already explored. Clearing it makes the paths BE the fog. */
-check("and fog fill is turned off, so only what is drawn is fogged",
-      mock.store.fogFilled === false, String(mock.store.fogFilled));
+check("it is the map with the building as a hole, not the building",
+      fp.commands.filter((c) => c[0] === 0).length >= 2
+      && fp.fillRule === "evenodd",
+      `${fp.commands.filter((c) => c[0] === 0).length} rings, ${fp.fillRule}`);
+/* The GM's own fog fill is theirs. An earlier version turned it off,
+ * which is what made the generated fog unrevealable. */
+check("and the scene's fog fill is left exactly as the GM set it",
+      mock.store.fogFilled === fogFillBefore, String(mock.store.fogFilled));
 
 const handDrawn = { ...mkItem("my-fog", "Fog Path", { layer: "FOG" }), type: "PATH" };
 mock.seedItem(handDrawn);
@@ -905,13 +897,11 @@ await tick();
   const i = fogSwitch();
   return i && i.checked ? i : null;
 })).click();
-await waitFor("the generated fog to be removed", () => fogPaths().length === 0);
+await waitFor("the generated region to be removed", () => fogPaths().length === 0);
 check("switching it off removes what it made and leaves hand-drawn fog alone",
       !!itemById("my-fog"), "hand-drawn fog must survive");
-check("and puts the scene's fog fill back as it was",
-      mock.store.fogFilled === false, String(mock.store.fogFilled));
-await saveCfg((c) => { c.fogSystem = "smoke"; });
-await tick();
+check("and still has not touched the fog fill",
+      mock.store.fogFilled === fogFillBefore, String(mock.store.fogFilled));
 
 /* --- the fog colour follows the floor ------------------------------ */
 /* Owlbear's fog is a single colour -- FogStyle is {color, strokeWidth},

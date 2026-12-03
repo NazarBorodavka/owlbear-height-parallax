@@ -598,18 +598,22 @@ the user rather than quietly scoping it down:
   for the GM. On a player's screen, and therefore on the projector, they
   are simply absent.
 
-  **Smoke keeps NO fog regions (2026-12-03).** A scan of a scene with its
-  fog fully set up returns, under its namespace, only: vision lines on
-  CURVEs, vision flags on token IMAGEs, a `USER-<id>` entry per
-  connected player, and a `sceneId`. No fog geometry of any kind.
+  **Fog regions are shared, and the direction is the thing (2026-12-03).**
+  Smoke writes no fog geometry under its own namespace — a scan of a
+  scene with its fog fully set up shows only vision lines, vision flags
+  on tokens, a `USER-<id>` per player and a `sceneId` — but that does
+  NOT mean it keeps no fog. Its fog is ordinary `FOG`-layer items, the
+  same ones Owlbear's own fog panel edits, carrying no metadata at all.
+  An intermediate version concluded the opposite from the absence and
+  withdrew the feature from Smoke; that was wrong.
 
-  So its fog is computed at runtime from vision and never reads a region
-  anything else writes, and the "fog the building, clear the outdoors"
-  feature cannot work under it — the generated paths are Owlbear's own
-  fog, which Smoke neither reads nor reveals. That is why tokens never
-  uncovered it. The switch is therefore offered only when the fog system
-  is Dynamic Fog; under Smoke the panel says why rather than showing an
-  inert control.
+  What was actually wrong was the direction. With the scene's fog
+  FILLED, a fog region is an area that has been **revealed**: the map
+  starts covered and vision uncovers it. So fogging the building fogs
+  what is already fogged and reveals nothing, which is exactly what the
+  GM saw. The feature now reveals the OUTDOORS — the map rectangle with
+  each building outline as an even-odd hole — and never touches the
+  scene's own `filled` setting, which is the GM's.
 
   **Token vision (2026-12-03).** Smoke flags a token's vision on the
   token itself:

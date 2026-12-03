@@ -50,7 +50,7 @@ import {
   SMOKE_VISION_KEY, VISION_OFF_KEY,
 } from "./smoke.mjs";
 import { PARALLAX_BASE_KEY, planParallax } from "./parallax.mjs";
-import { footprintPolygons } from "./footprint.mjs";
+import { footprintPolygons, outdoorsPath } from "./footprint.mjs";
 
 /* Replaced with a content hash by tools/build-manifest.mjs, and shown in
  * the panel so that "which build is this" never has to be guessed at
@@ -599,7 +599,8 @@ function renderInspector() {
     ...(it.type === "CURVE" ? { points: (it.points || []).slice(0, 4),
                                 tension: it.tension, closed: it.closed,
                                 style: it.style } : {}),
-    ...(it.type === "PATH" ? { commands: (it.commands || []).slice(0, 4) } : {}),
+    ...(it.type === "PATH" ? { commands: (it.commands || []).slice(0, 4),
+                               fillRule: it.fillRule, style: it.style } : {}),
     ...(it.type === "LINE" ? { startPosition: it.startPosition,
                                endPosition: it.endPosition } : {}),
     metadata: it.metadata || {},
@@ -953,13 +954,7 @@ async function syncBuildingFog() {
   if (!mayWriteVisibility() || applyingFog) return;
   const mine = allItems.filter((it) => it.metadata && it.metadata[FOG_KEY]);
   const slot = activeFloorSlot(cfg.layers);
-  /* Owlbear's own fog only. Smoke persists no fog regions -- a scan of a
-   * scene with its fog fully set up shows vision lines, vision tokens,
-   * per-user colours and a scene id, and nothing else -- so its fog is
-   * computed at runtime from vision and never reads a region anyone
-   * else writes. Generating Owlbear fog paths under Smoke produces fog
-   * that nothing can reveal, which is worse than no feature. */
-  const want = !!cfg.buildingFog && cfg.fogSystem !== "smoke" && slot !== null;
+  const want = !!cfg.buildingFog && slot !== null;
   const already = mine.length
     && mine.every((it) => it.metadata[FOG_KEY].layer === slot);
   if (!want && !mine.length) return;
@@ -968,14 +963,8 @@ async function syncBuildingFog() {
   applyingFog = true;
   try {
     if (mine.length) await OBR.scene.items.deleteItems(mine.map((it) => it.id));
-    if (!want) {
-      // Put the scene's own fog back the way it was found.
-      if (typeof cfg.fogFilledBefore === "boolean") {
-        await OBR.scene.fog.setFilled(cfg.fogFilledBefore);
-        await saveConfig((c) => { c.fogFilledBefore = null; });
-      }
-      return;
-    }
+    if (!want) return;
+
     const dpi = (lastPlacement && lastPlacement.dpi)
       || await OBR.scene.grid.getDpi();
     /* Door and window spans count as walls here: without them the flood
@@ -983,28 +972,52 @@ async function syncBuildingFog() {
      * is ever inside. */
     const polys = footprintPolygons(fogSegmentsFor(slot), dpi);
     if (!polys.length) return;
-    if (typeof cfg.fogFilledBefore !== "boolean") {
-      const was = await OBR.scene.fog.getFilled();
-      await saveConfig((c) => { c.fogFilledBefore = was; });
-    }
-    await OBR.scene.fog.setFilled(false);
-    await OBR.scene.items.addItems(polys.map((poly) =>
+    const commands = outdoorsPath(polys, await fogMapRect(polys, dpi));
+    if (!commands) return;
+
+    /* The scene's own `filled` is left exactly as the GM set it. A fog
+     * region on a filled map is an area that has been REVEALED -- the
+     * map starts covered and vision uncovers it -- so this reveals the
+     * OUTDOORS and leaves the rooms under dynamic fog for tokens to
+     * explore. Fogging the building instead would fog what is already
+     * fogged, which is what it did at first, and nothing could reveal
+     * it. */
+    await OBR.scene.items.addItems([
       buildPath()
-        .commands([
-          [Command.MOVE, poly[0].x, poly[0].y],
-          ...poly.slice(1).map((p) => [Command.LINE, p.x, p.y]),
-        ])
-        .fillRule("nonzero")
+        .commands(commands)
+        .fillRule("evenodd")
         .layer("FOG")
         .name("Fog Path")
         .metadata({ [FOG_KEY]: { layer: slot } })
-        .build()));
+        .build(),
+    ]);
   } catch (e) {
     setStatus(`Could not update the building fog: ${describeError(e)}`, "bad");
     recordError(e && e.cause !== undefined ? e.cause : e);
   } finally {
     applyingFog = false;
   }
+}
+
+/* The rectangle to reveal the outdoors within: the map image if there is
+ * one, since that is what "the map" means to the GM, and otherwise a
+ * generous margin around the building. */
+async function fogMapRect(polys, dpi) {
+  const maps = allItems.filter((it) => it.layer === "MAP");
+  if (maps.length) {
+    try {
+      const b = await OBR.scene.items.getItemBounds(maps.map((it) => it.id));
+      if (b.width > 0 && b.height > 0) {
+        return { x: b.min.x, y: b.min.y, w: b.width, h: b.height };
+      }
+    } catch { /* fall through to the margin */ }
+  }
+  const xs = polys.flatMap((p) => p.map((q) => q.x));
+  const ys = polys.flatMap((p) => p.map((q) => q.y));
+  const pad = dpi * 20;
+  return { x: Math.min(...xs) - pad, y: Math.min(...ys) - pad,
+           w: (Math.max(...xs) - Math.min(...xs)) + pad * 2,
+           h: (Math.max(...ys) - Math.min(...ys)) + pad * 2 };
 }
 
 /* The fog colour follows the floor being shown.
@@ -1233,34 +1246,22 @@ function renderFog() {
     : "Every portal is imported as a door, whatever its state.";
   body.append(winNote);
 
-  /* Offered only where it can work. Under Smoke the switch is not shown
-   * at all rather than shown and inert: Smoke persists no fog regions,
-   * so generated fog would be fog nothing could ever reveal. */
-  if (cfg.fogSystem === "smoke") {
-    const bf = document.createElement("p");
-    bf.className = "note";
-    bf.textContent = "Fogging just the building is not offered with Smoke. "
-      + "Smoke keeps no fog regions of its own - its fog is worked out from "
-      + "vision as you play - so fog generated here would be fog nothing "
-      + "could reveal. It is available with Dynamic Fog.";
-    body.append(bf);
-    return;
-  }
-
   const bfRow = document.createElement("div");
   bfRow.className = "row";
-  bfRow.append(check("Fog the building, leave the outdoors clear",
+  bfRow.append(check("Reveal the outdoors, fog only the building",
     !!cfg.buildingFog, (v) => saveConfig((c) => { c.buildingFog = v; })));
   body.append(bfRow);
 
   const bfNote = document.createElement("p");
   bfNote.className = "note";
   bfNote.textContent = cfg.buildingFog
-    ? "On. The shape comes from the floor's own walls and follows it as you "
-      + "switch floors. Fog fill is off while this is on, and goes back as "
-      + "it was when you switch it off."
-    : "Off. When on, the floor being shown is fogged and the outdoors is "
-      + "left clear, worked out from that floor's walls.";
+    ? "On. Everything outside the floor's walls is revealed, so only the "
+      + "rooms are left under fog for tokens to explore. The shape comes "
+      + "from that floor's own walls and follows it as you switch floors. "
+      + "Your fog fill setting is not touched."
+    : "Off. When on, the area outside the shown floor's walls is revealed "
+      + "and the rooms are left fogged, worked out from that floor's walls. "
+      + "Leave fog fill on for it to mean anything.";
   body.append(bfNote);
 }
 

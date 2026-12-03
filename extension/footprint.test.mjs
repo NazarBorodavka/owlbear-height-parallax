@@ -102,3 +102,39 @@ test("the outline is centred on the walls, not half a sample off them", () => {
   assert.ok(Math.abs(cx - 900) < 1, `centre x ${cx}, walls centre 900`);
   assert.ok(Math.abs(cy - 900) < 1, `centre y ${cy}, walls centre 900`);
 });
+
+/* ------------------------------------------------------------------ */
+/* The outdoors                                                        */
+/* ------------------------------------------------------------------ */
+import { outdoorsPath } from "./footprint.mjs";
+
+test("the outdoors is the map with the buildings as holes", () => {
+  /* The shape that matters, and the one this got backwards at first.
+   * With the scene's fog filled, a fog region is an area that has been
+   * REVEALED -- the map starts covered and vision uncovers it. Fogging
+   * the building fogs what is already fogged and reveals nothing;
+   * revealing the outdoors leaves the rooms under dynamic fog for
+   * tokens to explore. */
+  const polys = footprintPolygons(box(600, 600, 1200, 1200), 150);
+  const cmds = outdoorsPath(polys, { x: 0, y: 0, w: 3000, h: 2000 });
+  assert.equal(cmds[0][0], 0, "starts with a move");
+  assert.deepEqual(cmds[0].slice(1), [0, 0], "at the map's corner");
+  // Two rings: the map's four corners, then the building's.
+  const moves = cmds.filter((c) => c[0] === 0);
+  assert.equal(moves.length, 2, "one ring for the map, one per building");
+  assert.equal(cmds.length, 8, "four corners each");
+});
+
+test("more than one building each becomes its own hole", () => {
+  const polys = [...footprintPolygons(box(300, 300, 600, 600), 150),
+                 ...footprintPolygons(box(1500, 300, 1800, 600), 150)];
+  const cmds = outdoorsPath(polys, { x: 0, y: 0, w: 3000, h: 2000 });
+  assert.equal(cmds.filter((c) => c[0] === 0).length, 3);
+});
+
+test("nothing to reveal yields nothing, not a broken path", () => {
+  assert.equal(outdoorsPath([], { x: 0, y: 0, w: 100, h: 100 }), null);
+  const polys = footprintPolygons(box(0, 0, 300, 300), 150);
+  assert.equal(outdoorsPath(polys, null), null);
+  assert.equal(outdoorsPath(polys, { x: 0, y: 0, w: 0, h: 100 }), null);
+});

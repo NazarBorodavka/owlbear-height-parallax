@@ -311,20 +311,21 @@ flag. `FogStyle` is `{color, strokeWidth}` — **no texture, no image** —
 and there is no fog item type in the SDK at all. So "the fog looks like
 the roof" is not something an extension can ask Owlbear for.
 
-**Fog the building, leave the outdoors clear** is a switch in *Fog &
-vision*. It fogs the floor being shown, follows it as you switch floors,
-and puts your fog fill back when you turn it off.
+**Reveal the outdoors, fog only the building** is a switch in *Fog &
+vision*. It reveals everything outside the shown floor's walls, leaving
+the rooms under fog for tokens to explore, and follows the floor as you
+switch. Your fog fill setting is never touched — leave it on, or there
+is nothing for it to mean.
 
-**It is only offered with Dynamic Fog.** Smoke & Spectre keeps no fog
-regions — a scan of a scene with its fog fully set up shows vision
-lines, vision flags on tokens, per-user colours and a scene id, and no
-fog geometry at all. Its fog is worked out from vision as you play and
-never reads a region anything else writes, so fog generated here would
-be fog nothing could ever reveal. That is why tokens never uncovered it.
+The direction matters and is easy to get backwards. With the scene's fog
+filled, a fog region is an area that has been **revealed**: the map
+starts covered and vision uncovers it. Fogging the building therefore
+fogs what is already fogged and reveals nothing, which is why an earlier
+version produced fog no token could clear.
 
-A fog region turns out to be an ordinary `PATH` on the `FOG` layer with
-no metadata of its own — the same for Owlbear's fog and for Smoke — so
-they can simply be generated. The shape comes from the imported walls:
+A fog region is an ordinary `PATH` on the `FOG` layer with no metadata
+of its own — the same for Owlbear's fog and for Smoke, which is why this
+works under either. The shape comes from the imported walls:
 rasterise them, flood the outside in from the border, and whatever the
 flood did not reach is inside. Door and window spans are drawn in as
 walls first, or the flood escapes through every doorway and nothing is
