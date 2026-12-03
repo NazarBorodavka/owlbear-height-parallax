@@ -1432,6 +1432,26 @@ function renderLighting() {
     : `${cfg.layers[slot].label} has no lamps. Import a floor with lights `
       + `enabled in its export to get some.`;
   body.append(head);
+
+  /* The single biggest thing deciding whether any of this looks good,
+   * and it is decided in Dungeon Alchemist's export dialog rather than
+   * here. The map file says which, so there is no need to guess. */
+  const baked = cfg.layers[slot].bakedLighting;
+  if (baked !== null) {
+    const bn = document.createElement("p");
+    bn.className = baked ? "note warnText" : "note";
+    bn.textContent = baked
+      ? "This floor's artwork was exported WITH its lighting baked in, so "
+        + "the lamps are already painted into the picture. The glow can only "
+        + "add to light that is there, and the darkness slider is dimming "
+        + "lamplight somebody already drew. Re-export with lighting off and "
+        + "this section does the lighting properly."
+      : "This floor's artwork was exported UNLIT, which is what this section "
+        + "is for: the picture is flat and the lamps below are doing the "
+        + "lighting, with shadows cast from this floor's own walls.";
+    body.append(bn);
+  }
+
   if (!lamps.length) return;
 
   /* TWO SWITCHES, because they fail differently and are worth being able
@@ -1511,6 +1531,41 @@ function renderLighting() {
       (v) => saveConfig((c) => { c.lighting.shadows = v; })));
     body.append(shRow);
 
+    if (lg.shadows) {
+      const winRow = document.createElement("div");
+      winRow.className = "row";
+      winRow.append(check("Windows stop light too", lg.windowsBlockLight,
+        (v) => saveConfig((c) => { c.lighting.windowsBlockLight = v; })));
+      body.append(winRow);
+
+      const winNote = document.createElement("p");
+      winNote.className = "note";
+      winNote.textContent = lg.windowsBlockLight
+        ? "A window blocks the glow like a wall. Not physically right - "
+          + "light goes through glass - but a lamp indoors otherwise spills "
+          + "its pool out across the grass, which reads as a mistake."
+        : "Light passes through windows, so a lit room shows at its windows "
+          + "from outside. Open doorways always let light through either way.";
+      body.append(winNote);
+    }
+
+    const seenRow = document.createElement("div");
+    seenRow.className = "row";
+    seenRow.append(check("Only light what a token can see", lg.seenOnly,
+      (v) => saveConfig((c) => { c.lighting.seenOnly = v; })));
+    body.append(seenRow);
+
+    const seenNote = document.createElement("p");
+    seenNote.className = "note";
+    seenNote.textContent = lg.seenOnly
+      ? "A lamp waits until a token with vision has line of sight to it, and "
+        + "lights only the part of its pool that token can see - what Dynamic "
+        + "Fog calls a secondary light. Without it an unexplored building "
+        + "glows room by room through the fog and gives away its own plan."
+      : "Every lamp on this floor is lit whether or not anyone has been in "
+        + "the room, so the building's plan shows through the fog.";
+    body.append(seenNote);
+
     /* The colour the file gave each lamp is normally the right one --
      * Dungeon Alchemist writes a warm candle white, and a dungeon full of
      * lamps that disagree slightly looks better than one that does not.
@@ -1550,14 +1605,27 @@ function renderLighting() {
       + `The sliders scale what it said.`;
     body.append(from);
 
+    /* "Nothing is glowing" has several causes that look identical on the
+     * map: the host refusing EFFECT items, Skia refusing the shader, no
+     * lamps on this floor, or every lamp correctly waiting for somebody
+     * to look at it. Only the background page knows which. */
     const st = document.createElement("p");
-    st.className = glowState && glowState.ok === false ? "note warnText" : "note";
+    const waiting = glowState && glowState.ok && glowState.count === 0
+      && glowState.seenOnly && glowState.lamps > 0;
+    st.className = (glowState && glowState.ok === false) || waiting
+      ? "note warnText" : "note";
     st.textContent = !glowState
       ? "Waiting for the background page to report in."
-      : glowState.ok
-        ? `Drawing ${glowState.count} glow${glowState.count === 1 ? "" : "s"}`
-          + `${glowState.ambient ? " over the dimmed floor." : "."}`
-        : `The glow could not be drawn: ${glowState.error}`;
+      : !glowState.ok
+        ? `The glow could not be drawn: ${glowState.error}`
+      : waiting
+        ? glowState.viewers === 0
+          ? "Nothing is lit: no token on this floor has vision, so there is "
+            + "nobody for the lamps to light for."
+          : "Nothing is lit yet: no token with vision can see any of this "
+            + "floor's lamps."
+        : `Drawing ${glowState.count} glow${glowState.count === 1 ? "" : "s"}`
+          + `${glowState.ambient ? " over the dimmed floor." : "."}`;
     body.append(st);
   }
 
@@ -2042,8 +2110,42 @@ async function runImport() {
           enabled: true,
           geometry: geometryBySlot.get(slot) || [],
           lights: lightsBySlot.get(slot) || [],
+          bakedLighting: f.doc.environment.bakedLighting,
+          ambientLight: f.doc.environment.ambientLight,
         };
       });
+      /* AN UNLIT EXPORT CHANGES WHAT THE LAMPS ARE FOR, so the import
+       * says so rather than leaving the GM to find the right sliders.
+       *
+       * Dungeon Alchemist can render a floor either way. With lighting
+       * baked in, the lamps' pools and soft shadows are painted into the
+       * pixels, and this extension's glow can only wash that out --
+       * there is no darkness in the picture for a lamp to push back.
+       * Exported unlit, the picture is flat at the ambient level and the
+       * lighting is genuinely this extension's job, which is the case
+       * the whole shader was written for.
+       *
+       * `ambient_light` is the colour the flat render was lit with, so
+       * it is exactly the right colour to dim towards: it is what
+       * Dungeon Alchemist itself used for the parts no lamp reached. */
+      const unlit = floors.find((f) => f.doc.environment.bakedLighting === false);
+      if (unlit && importLights) {
+        c.lighting.glow = true;
+        c.lighting.emit = true;
+        const amb = unlit.doc.environment.ambientLight;
+        const rgb = amb ? parseLightColour(amb) : null;
+        if (rgb) {
+          const hex = (v) => Math.round(Math.min(1, Math.max(0, v)) * 255)
+            .toString(16).padStart(2, "0");
+          c.lighting.ambientTint = `#${hex(rgb.r)}${hex(rgb.g)}${hex(rgb.b)}`;
+          /* How far the picture still has to be brought down. A flat
+           * render at a BRIGHT ambient is a bright picture and needs all
+           * of the dimming; one already rendered dark needs almost none,
+           * and dimming it again would just lose the floor. */
+          const lum = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+          c.lighting.ambient = Math.min(0.9, Math.max(0, lum * 0.8));
+        }
+      }
     }));
     await step("building the floor being shown", () => rebuildFloor());
     const geo = [...geometryBySlot.values()].flat();
@@ -2055,7 +2157,11 @@ async function runImport() {
       + `${geoCount("window") ? `, ${geoCount("window")} window(s)` : ""}`
       + `${importLights ? `, ${lights} light(s)` : ""}. `
       + `Only the floor on top has its walls and lamps in the scene; the `
-      + `rest are rebuilt when you switch to them.`);
+      + `rest are rebuilt when you switch to them.`
+      + (floors.some((f) => f.doc.environment.bakedLighting === false)
+        ? ` The artwork was exported UNLIT, so the lamps have been switched `
+          + `on to light it - see Lighting.`
+        : ""));
     // Keep the parsed floors: their artwork is the only copy there is,
     // and extracting it is the next step.
     importedFloors = floors;

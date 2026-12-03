@@ -123,6 +123,31 @@ export function parseUvtt(text, filename = "") {
         color: typeof l.color === "string" ? l.color : null,
         shadows: l.shadows !== false,
       })),
+    /* WHETHER THE PICTURE ALREADY HAS ITS LIGHTING IN IT.
+     *
+     * Dungeon Alchemist can export the same floor either way, and which
+     * one you chose changes what this extension's lamps can do:
+     *
+     *   baked_lighting: true   the artwork is rendered lit, with the
+     *       lamps' own pools and soft shadows painted into the pixels.
+     *       Beautiful, and nothing can be done with it afterwards -- the
+     *       lamps cannot be dimmed, moved or switched off, and a glow
+     *       drawn over a floor that is already lit can only wash it out.
+     *   baked_lighting: false  the artwork is rendered flat, at the
+     *       ambient level below, and the lamps are left to the VTT. This
+     *       is the export this extension's lighting is actually for.
+     *
+     * `ambient_light` is the colour the flat render was lit with, which
+     * is exactly the shadow colour to dim towards -- it is what Dungeon
+     * Alchemist itself used for the unlit parts. */
+    environment: (() => {
+      const e = raw.environment;
+      if (!e || typeof e !== "object") return { bakedLighting: null, ambientLight: null };
+      return {
+        bakedLighting: typeof e.baked_lighting === "boolean" ? e.baked_lighting : null,
+        ambientLight: typeof e.ambient_light === "string" ? e.ambient_light : null,
+      };
+    })(),
     /* The floor's own artwork, base64, inline. Kept rather than reduced
      * to a boolean because it is the only copy that exists: Dungeon
      * Alchemist's Universal VTT export writes no separate image file, so

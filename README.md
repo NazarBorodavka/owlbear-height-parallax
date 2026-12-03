@@ -485,6 +485,74 @@ patches on a lit floor, and the panel says so. The dimming is on the
 — a physically honest version would dim both and would be worse to play
 with on a projector.
 
+#### Export the artwork unlit
+
+Dungeon Alchemist can render a floor either way, and which you chose is
+the single biggest thing deciding whether any of this looks right. The
+map file says which, in `environment.baked_lighting`, so there is nothing
+to configure — the import reads it and the panel says what it found.
+
+| | baked in | unlit |
+|---|---|---|
+| the picture | lamp pools and soft shadows painted into the pixels | flat, at the ambient level |
+| our lamps | can only add to light that is already there | *are* the lighting |
+| shadows | Dungeon Alchemist's, beautiful, permanent | ours, cast live from the floor's walls |
+| can be dimmed, moved, switched off | no | yes |
+
+Exported unlit, the import switches the lamps on by itself and takes the
+shadow colour straight from the file's own `ambient_light` — the colour
+Dungeon Alchemist used for the parts no lamp reached, which is by
+definition the right one to dim towards. It also scales the darkness by
+how bright that ambient was: a flat render at a dark ambient is already
+dark, and dimming it again by what a bright one needs would just lose the
+floor.
+
+You do not lose shadows by exporting unlit — you trade Dungeon
+Alchemist's baked ones for ours, which move. What you actually give up is
+its indirect shading, the soft darkening under and around furniture,
+which no amount of 2D wall geometry can reconstruct.
+
+#### Only light what somebody can see
+
+A lamp waits until a token with vision has line of sight to it, and then
+lights only the part of its pool that token can see. This is what Dynamic
+Fog calls a *secondary* light, and without it an unexplored building
+glows room by room through the fog and gives away its own floor plan.
+
+It is done in two stages, because the cheap one handles the common case:
+
+* **In JavaScript**, a lamp no viewer's sight can reach is not drawn at
+  all — no effect is created, so an unexplored building costs nothing.
+* **In the shader**, for a lamp that *is* visible, each pixel is tested
+  against up to three viewers: in range, and with an unobstructed line
+  through the same wall segments the lamp is shadowed by. The distance
+  test runs first and returns early, which is what makes it affordable —
+  it is a subtract and a dot where the ray test is twelve line
+  intersections.
+
+The edge of a viewer's sight is faded rather than cut, because a hard cut
+draws a crisp circle of lamplight centred on the *token*, which looks
+like a bug in a way that a soft one does not.
+
+Switching it off lights every lamp on the floor regardless. The panel
+distinguishes "nothing is lit" from "nothing is lit *yet*", because from
+the map those look identical.
+
+#### Windows
+
+**Windows stop light too**, by default. That is not physically right —
+light goes through glass — but a lamp indoors otherwise spills its pool
+out across the grass, which reads as a mistake rather than as light
+coming through a window. Switch it off for a lit window seen from
+outside at night.
+
+It is deliberately *not* read off the wall's blocking flag. That flag is
+about sight, and Smoke wants a window to block sight — a window is a
+window, not a hole — which meant a window always blocked the glow with no
+way to say otherwise. An open doorway is different and always lets light
+through either way: it is a gap, and a shadow lying across a doorway is
+exactly the artefact that gives the whole thing away.
+
 Owning the shader also means owning the occlusion. The floor's wall
 segments are already kept in the save format, so the nearest twelve are
 handed to the shader as uniforms and shadow-cast with three rays per
@@ -496,7 +564,15 @@ it.
 Below the darkness, four sliders scale what the file said rather than
 replacing it: brightness, size, flicker and flicker speed, with the reach
 and brightness the file gave shown underneath so they read as multipliers
-of something real. The colour picker overrides every lamp's own colour for a
+of something real.
+
+The falloff is a plain squared curve, steepest near the flame with a long
+tail, and the result goes through a soft knee rather than a clamp. Both
+of those are corrections: it used to be a smoothstep, which is flat at
+*both* ends, so the middle of the pool sat at full brightness and the
+whole gradient was squeezed into a ring around it — and the clamp gave a
+bright lamp a flat white disc with a visible rim where it came off the
+limit, which the flicker then made breathe. The colour picker overrides every lamp's own colour for a
 scene that wants a mood; **From file** gives them back.
 
 Worth knowing:

@@ -158,6 +158,15 @@ export function defaultLayer(i) {
      * as well. [{ x, y, range, intensity, color }], in scene units
      * except `range`, which is in cells as the file gives it. */
     lights: [],
+    /* Whether this floor's picture already has its lighting painted into
+     * it, as the map file said. Decides whether this extension's lamps
+     * are doing the lighting or fighting lighting that is already there,
+     * and the import tunes itself accordingly -- see the note in
+     * uvtt.mjs. null for a floor that did not come from a file that said.
+     * `ambientLight` is the colour the flat render was lit with, which is
+     * the right colour to dim towards. */
+    bakedLighting: null,
+    ambientLight: null,
     /* The name an import gave this floor's artwork, so the image can be
      * found and bound again later without the GM having to remember
      * which picture was which floor. Null for a layer that did not come
@@ -236,6 +245,24 @@ export function defaultConfig() {
       /* Shadow-cast the shown floor's walls inside the glow. Off is
        * cheaper and still looks like light, just light that leaks. */
       shadows: true,
+      /* Whether a window stops light the way it stops a thrown rock.
+       *
+       * It is a choice, not a fact. A window stops a person and does not
+       * stop light, so a physically honest window would let the glow
+       * through -- but a lamp indoors then spills its pool out across the
+       * grass, which reads as a mistake rather than as light coming
+       * through a window. Blocking is the default for that reason, and
+       * it is a toggle because a lit window seen from outside at night is
+       * worth having when that is the shot you want. */
+      windowsBlockLight: true,
+      /* Only light what somebody can actually see.
+       *
+       * Without this a lamp lights its room whether or not any token has
+       * ever been in it, so an unexplored building glows room by room
+       * through the fog and gives away its own floor plan. With it on, a
+       * lamp waits until a token with vision has line of sight to it --
+       * which is what Dynamic Fog calls a secondary light. */
+      seenOnly: true,
     },
     projector: {
       // A projector client following this view through Sync View is the
@@ -307,7 +334,7 @@ function normaliseRect(r) {
 function normaliseLighting(raw, d) {
   const r = (raw && typeof raw === "object") ? raw : {};
   const { emit, glow, brightness, radius, flicker, speed, tint, shadows,
-          ambient, ambientTint, ...rest } = r;
+          ambient, ambientTint, windowsBlockLight, seenOnly, ...rest } = r;
   const span = (v, lo, hi, dflt) => {
     const n = num(v);
     if (n === null) return dflt;
@@ -323,6 +350,8 @@ function normaliseLighting(raw, d) {
     speed: span(speed, 0.1, 5, d.speed),
     tint: typeof tint === "string" && HEX.test(tint) ? tint : null,
     shadows: bool(shadows, d.shadows),
+    windowsBlockLight: bool(windowsBlockLight, d.windowsBlockLight),
+    seenOnly: bool(seenOnly, d.seenOnly),
     ambient: span(ambient, 0, 0.9, d.ambient),
     ambientTint: typeof ambientTint === "string" && HEX.test(ambientTint)
       ? ambientTint : d.ambientTint,
@@ -333,7 +362,7 @@ function normaliseLayer(raw, i) {
   const d = defaultLayer(i);
   if (!raw || typeof raw !== "object") return d;
   const { enabled, heightCells, hidesBelow, geometry, label, artworkName,
-          fogColor, lights, ...rest } = raw;
+          fogColor, lights, bakedLighting, ambientLight, ...rest } = raw;
   return {
     ...rest,                                   // forward compatibility
     enabled: bool(enabled, d.enabled),
@@ -353,6 +382,9 @@ function normaliseLayer(raw, i) {
             color: typeof l.color === "string" && l.color ? l.color : null,
           }))
       : [],
+    bakedLighting: typeof bakedLighting === "boolean" ? bakedLighting : null,
+    ambientLight: typeof ambientLight === "string" && /^[0-9a-fA-F]{6,8}$/.test(ambientLight)
+      ? ambientLight : null,
     label: typeof label === "string" && label.trim() ? label : d.label,
     fogColor: typeof fogColor === "string" && HEX.test(fogColor) ? fogColor : null,
     artworkName: typeof artworkName === "string" && artworkName ? artworkName : null,

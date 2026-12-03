@@ -20,7 +20,9 @@ import OBR, { buildEffect } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sd
 import {
   CONFIG_KEY, LIGHT_KEY, WALL_KEY, defaultConfig, normaliseConfig,
 } from "./config.mjs";
-import { activeFloorSlot } from "./smoke.mjs";
+import {
+  activeFloorSlot, SMOKE_VISION_KEY, SMOKE_VISION_KEYS,
+} from "./smoke.mjs";
 import {
   GLOW_SKSL, GLOW_CHANNEL, GLOW_BLEND, AMBIENT_SKSL, AMBIENT_BLEND,
   planGlows, planAmbient, diffGlows, geometrySegments,
@@ -45,6 +47,7 @@ const Z = { ambient: 0, glow: 1 };
 let cfg = defaultConfig();
 let items = [];
 let dpi = 150;
+let feetPerCell = 5;          // for reading Smoke's vision range
 let shown = new Map();        // marker id -> the plan it is drawn from
 let effectOf = new Map();     // marker id -> the local effect's own id
 let lastSig = null;
@@ -94,9 +97,43 @@ async function readMapRect(mapIds) {
   }
 }
 
-/* The lamps this client should be drawing, and the walls that shadow
- * them. Both come from the floor being shown, so switching floors swaps
- * the lamps and their shadows together. */
+/* Everyone who can see.
+ *
+ * A viewer is a token the fog extension has given vision to -- which is
+ * also, usefully, already per-floor: syncTokenVision switches `hasVision`
+ * off for anything that is not on the floor being shown, so reading that
+ * flag gets the floor filtering for free.
+ *
+ * The range is Smoke's, in feet, as a string. Feet are not scene units,
+ * so they go through the grid: a token that sees 30 feet on a 5-foot
+ * grid sees six cells, and a cell is `dpi` units.
+ *
+ * LAMPS ARE EXCLUDED. With emission switched on a lamp carries
+ * `hasVision` itself, and a lamp counted as a viewer would see itself --
+ * which would quietly defeat the whole setting, every lamp lighting its
+ * own room for nobody. */
+function viewersFromItems() {
+  const out = [];
+  for (const it of items) {
+    const md = it.metadata;
+    if (!md || md[LIGHT_KEY] !== undefined) continue;   // a lamp, not a looker
+    if (md[SMOKE_VISION_KEY] !== true) continue;
+    if (!it.position) continue;
+    const feet = parseFloat(md[SMOKE_VISION_KEYS.range]);
+    const cells = Number.isFinite(feet) && feet > 0
+      ? feet / Math.max(1, feetPerCell)
+      // No range set means Smoke's own default, which is unlimited sight
+      // on this floor. A finite stand-in keeps the shader's arithmetic
+      // sane; it is far larger than any room.
+      : 60;
+    out.push({ x: it.position.x, y: it.position.y, radius: cells * dpi });
+  }
+  return out;
+}
+
+/* The lamps this client should be drawing, the walls that shadow them,
+ * and the eyes that are allowed to see them. All three come from the
+ * floor being shown, so switching floors swaps them together. */
 function current() {
   const slot = activeFloorSlot(cfg.layers);
   const layer = slot === null ? null : cfg.layers[slot];
@@ -111,7 +148,10 @@ function current() {
     mapIds: items.filter((it) => it.layer === "MAP" && it.visible !== false)
       .map((it) => it.id),
     segments: layer && cfg.lighting.shadows
-      ? geometrySegments(layer.geometry) : [],
+      ? geometrySegments(layer.geometry,
+                         { windowsBlockLight: cfg.lighting.windowsBlockLight })
+      : [],
+    viewers: cfg.lighting.seenOnly ? viewersFromItems() : [],
   };
 }
 
@@ -119,12 +159,20 @@ function current() {
  * does. The hot path is a token being dragged across the map, which
  * emits a change per frame and must not cost a replanning of every lamp
  * -- the token is not a lamp and cannot have moved one. */
-function signature({ markers, segments, mapIds }) {
+function signature({ markers, segments, mapIds, viewers }) {
   let s = `${dpi}|${JSON.stringify(cfg.lighting)}|${segments.length}`
         + `|${mapIds.join(",")}|`;
   for (const m of markers) {
     s += `${m.id}@${Math.round(m.position.x)},${Math.round(m.position.y)}`
        + `:${JSON.stringify(m.metadata[LIGHT_KEY])};`;
+  }
+  /* Viewer positions are quantised. They move continuously while a token
+   * is dragged, and a replan per frame buys nothing visible -- a sixteenth
+   * of a cell is far below what a shadow edge resolves to. */
+  s += "|";
+  for (const v of viewers) {
+    s += `${Math.round(v.x / 10)},${Math.round(v.y / 10)},`
+       + `${Math.round(v.radius)};`;
   }
   return s;
 }
@@ -144,10 +192,12 @@ async function apply() {
         ? planAmbient(await readMapRect(now.mapIds), cfg.lighting) : null;
       const plan = [
         ...(ambient ? [ambient] : []),
-        ...planGlows(now.markers,
-          { lighting: cfg.lighting, dpi, segments: now.segments }),
+        ...planGlows(now.markers, {
+          lighting: cfg.lighting, dpi,
+          segments: now.segments, viewers: now.viewers,
+        }),
       ];
-      const { add, remove, next } = diffGlows(plan, shown);
+      const { add, update, remove, next } = diffGlows(plan, shown);
 
       const stale = remove.map((id) => effectOf.get(id)).filter(Boolean);
       if (stale.length) await OBR.scene.local.deleteItems(stale);
@@ -158,9 +208,36 @@ async function apply() {
         await OBR.scene.local.addItems(built);
         add.forEach((g, i) => effectOf.set(g.of, built[i].id));
       }
+      /* Changed in place. This is the path a token being dragged takes:
+       * the boxes stay put and only the viewer uniforms move, so the
+       * shaders are left alone and handed new numbers. */
+      if (update.length) {
+        const byId = new Map();
+        for (const g of update) {
+          const id = effectOf.get(g.of);
+          if (id) byId.set(id, g.uniforms);
+        }
+        if (byId.size) {
+          await OBR.scene.local.updateItems([...byId.keys()], (drafts) => {
+            for (const d of drafts) {
+              const u = byId.get(d.id);
+              if (u) d.uniforms = u;
+            }
+          });
+        }
+      }
       shown = next;
-      report({ ok: true, count: shown.size - (ambient ? 1 : 0),
-               ambient: !!ambient });
+      report({
+        ok: true,
+        count: shown.size - (ambient ? 1 : 0),
+        ambient: !!ambient,
+        /* So the panel can tell the difference between "the lamps are
+         * off" and "the lamps are waiting for somebody to look at them",
+         * which from the map look identical. */
+        lamps: now.markers.length,
+        viewers: now.viewers.length,
+        seenOnly: cfg.lighting.seenOnly,
+      });
     }
   } catch (e) {
     /* Reported rather than only logged. "The lamps are not glowing" has
@@ -201,6 +278,11 @@ function forget() {
 async function load() {
   try {
     dpi = await OBR.scene.grid.getDpi();
+    try {
+      const scale = await OBR.scene.grid.getScale();
+      const n = scale && scale.parsed && scale.parsed.multiplier;
+      if (Number.isFinite(n) && n > 0) feetPerCell = n;
+    } catch { /* keep the 5-foot default */ }
     cfg = normaliseConfig((await OBR.scene.getMetadata())[CONFIG_KEY]);
     items = await OBR.scene.items.getItems();
   } catch {

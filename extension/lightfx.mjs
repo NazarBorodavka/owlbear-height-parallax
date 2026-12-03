@@ -56,6 +56,16 @@ export const GLOW_CHANNEL = "com.candlewickstudio.heightlayers/glow";
  * -- so a pixel the wall only half blocks comes out half lit. */
 const PENUMBRA = 0.035;
 
+/* How many pairs of eyes one lamp's pool can be masked by.
+ *
+ * Same constraint as the occluders -- no uniform arrays, so each viewer
+ * is a uniform and the test is unrolled -- but a tighter budget, because
+ * every viewer costs another ray through every occluder. Three is a party
+ * split across one lamp's reach, which is already an unusual amount of
+ * light to be standing in. Beyond that the nearest three win, and a
+ * fourth standing with them changes nothing anybody can see. */
+export const MAX_VIEWERS = 3;
+
 /* A Universal VTT colour.
  *
  * Dungeon Alchemist writes AARRGGBB ("ffFFEBBF", a warm candle white),
@@ -201,14 +211,21 @@ export function seedFrom(id) {
 
 /* The saved geometry is [{ kind, blocks, p: [x0,y0,x1,y1,...] }] -- a
  * polyline per wall. The shader wants individual segments. */
-export function geometrySegments(geometry) {
+export function geometrySegments(geometry, { windowsBlockLight = true } = {}) {
   const out = [];
   for (const g of geometry || []) {
     if (!g || !Array.isArray(g.p)) continue;
-    // An open door blocks nothing, and neither does a window: both are
-    // imported with `blocks` false and must not cast a shadow, or a lit
-    // room would have a black bar across its doorway.
-    if (g.blocks === false) continue;
+    /* Whether a window stops light is a CHOICE, so the setting decides
+     * it outright rather than reading the `blocks` flag -- that flag is
+     * about sight, and Smoke wants a window to block it (a window is a
+     * window, not a hole). Letting it decide here meant a window always
+     * blocked the glow too, with no way to say otherwise.
+     *
+     * An open door is different: it is a gap, light goes through it, and
+     * a shadow lying across a doorway is exactly the artefact that gives
+     * the whole thing away. That one follows `blocks`. */
+    const blocks = g.kind === "window" ? windowsBlockLight : g.blocks !== false;
+    if (!blocks) continue;
     for (let i = 0; i + 3 < g.p.length; i += 2) {
       const a = { x: g.p[i], y: g.p[i + 1] };
       const b = { x: g.p[i + 2], y: g.p[i + 3] };
@@ -266,6 +283,11 @@ function uniformBlock() {
   for (let i = 0; i < MAX_OCCLUDERS; i++) {
     segs.push(`uniform vec2 segA${i};\nuniform vec2 segB${i};`);
   }
+  // xy is where the eyes are, z is how far they see -- packed into one
+  // vec3 because every uniform is a separate declaration and a separate
+  // line of generated shader.
+  const views = [];
+  for (let i = 0; i < MAX_VIEWERS; i++) views.push(`uniform vec3 viewer${i};`);
   return `
 uniform vec2 size;
 uniform float time;
@@ -276,7 +298,9 @@ uniform float flicker;
 uniform float rate;
 uniform float seed;
 uniform float segCount;
+uniform float viewerCount;
 ${segs.join("\n")}
+${views.join("\n")}
 `;
 }
 
@@ -349,11 +373,20 @@ half4 main(float2 coord) {
   float d = dist / max(R, 1.0);
   if (d > 1.0) return vec4(0.0);
 
-  /* Falloff. Shaped to reach exactly zero at the rim rather than being
-   * clipped there: a clipped falloff leaves a visible disc edge, which
-   * on a projector reads as a grey circle painted on the table. */
+  /* FALLOFF, and the two things that used to make it read as an edge
+   * rather than as light falling off.
+   *
+   * It was a smoothstep, which is flat at BOTH ends -- so the middle of
+   * the pool was a plateau at full brightness and the gradient was
+   * squeezed into a ring around it. That ring is the "sudden" part. A
+   * plain squared falloff has its steepest part near the lamp and a long
+   * tail, which is roughly what light does and has no plateau anywhere.
+   *
+   * It still reaches exactly zero at the rim, with zero slope -- both
+   * matter, or the pool ends in a visible circle, which on a projector
+   * reads as a grey disc painted on the table. */
   float fall = 1.0 - d;
-  fall = fall * fall * (3.0 - 2.0 * fall);
+  fall = fall * fall;
 
   /* Three rays for a penumbra: a pixel only one of them reaches comes
    * out a third lit, which is enough to take the staircase off a
@@ -376,18 +409,70 @@ half4 main(float2 coord) {
     + flicker * (wobble(time * rate + seed) - 0.5) * 1.1
     + flicker * 0.18 * sin(time * rate * 6.7 + seed * 11.0);
 
-  float a = clamp(brightness * fall * max(f, 0.0) * lit, 0.0, 1.0);
+  float x = brightness * fall * max(f, 0.0) * lit * seenBy(coord);
+
+  /* A SOFT KNEE, not a clamp. The other half of the hard edge: a bright
+   * lamp spent its whole centre pinned at 1.0 by the clamp, so the pool
+   * had a flat white disc in it with a visible rim where it came off the
+   * limit -- and the flicker made that rim breathe. This approaches full
+   * brightness without ever arriving, so there is nowhere for an edge to
+   * be. */
+  float a = 1.0 - exp(-1.6 * x);
   /* Premultiplied -- rgb already scaled by the coverage -- which is what
    * a Skia runtime shader returns. Declared half4 and returned as vec4,
    * which is the form a working Owlbear effect uses; SkSL narrows it.
-   * Blended with PLUS so the lamp brightens the map underneath instead of
-   * tinting it towards the flame's colour. */
+   * Blended SCREEN over the dimmed floor; see the note on the pair. */
   return vec4(tint * a, a);
 }
 `;
 
+/* Can anybody actually see this pixel?
+ *
+ * The complaint: a lamp lit its room whether or not any token had been
+ * there, so an unexplored building glowed room by room through the fog
+ * and gave away its own floor plan. Dynamic Fog calls the fix a
+ * SECONDARY light -- one that only shows where a player's own vision
+ * reaches -- and this is that, done per pixel.
+ *
+ * A viewer is a token the fog extension gives vision to: xy where it
+ * stands, z how far it sees. A pixel counts as seen if any one of them
+ * is in range of it AND has an unobstructed line to it, through the same
+ * wall segments the lamp is shadowed by.
+ *
+ * The distance test comes first and returns early, which matters: it is
+ * a subtract and a dot where the ray test is twelve line intersections,
+ * and most of a lamp's pool is outside anybody's vision most of the
+ * time.
+ */
+function seenFn() {
+  const tests = [];
+  for (let i = 0; i < MAX_VIEWERS; i++) {
+    tests.push(`  if (viewerCount > ${i}.5) `
+      + `seen = max(seen, viewerSees(viewer${i}, p));`);
+  }
+  return `
+float viewerSees(vec3 v, vec2 p) {
+  float dv = distance(p, v.xy);
+  if (dv > v.z) return 0.0;
+  /* Faded at the limit of sight rather than cut off there. A hard cut
+   * draws a crisp circle of lamplight centred on the TOKEN, which looks
+   * like a bug in a way that a soft one does not. */
+  float edge = 1.0 - smoothstep(v.z * 0.8, v.z, dv);
+  if (edge <= 0.0) return 0.0;
+  return edge * (1.0 - rayBlocked(v.xy, p));
+}
+
+float seenBy(vec2 p) {
+  if (viewerCount < 0.5) return 1.0;
+  float seen = 0.0;
+${tests.join("\n")}
+  return seen;
+}
+`;
+}
+
 export const GLOW_SKSL =
-  uniformBlock() + NOISE_FN + CROSS_FN + shadowFn() + MAIN;
+  uniformBlock() + NOISE_FN + CROSS_FN + shadowFn() + seenFn() + MAIN;
 
 /* ------------------------------------------------------------------ */
 /* Planning                                                            */
@@ -398,7 +483,29 @@ export const GLOW_SKSL =
  * `marker` is the live scene item, so a lamp the GM dragged somewhere
  * better glows where it now is rather than where the file put it.
  */
-export function glowFor(marker, { lighting, dpi, segments = [] }) {
+/* The eyes that can reach into this lamp's pool, nearest first, in the
+ * glow box's own coordinates -- the same space the occluders are in, and
+ * the space the shader works in.
+ *
+ * `viewers` are in scene units: { x, y, radius }, one per token the fog
+ * extension gives vision to. A viewer standing well outside the box can
+ * still see into it, so the filter is on whether its SIGHT reaches the
+ * box rather than on whether it stands in it. */
+export function viewersFor(centre, radius, viewers, max = MAX_VIEWERS) {
+  const near = [];
+  for (const v of viewers || []) {
+    if (![v.x, v.y, v.radius].every(Number.isFinite) || !(v.radius > 0)) continue;
+    const d = Math.hypot(v.x - centre.x, v.y - centre.y);
+    if (d > v.radius + radius) continue;      // its sight cannot reach
+    near.push({ d, v });
+  }
+  near.sort((a, b) => a.d - b.d);
+  const ox = centre.x - radius, oy = centre.y - radius;
+  return near.slice(0, max)
+    .map(({ v }) => ({ x: v.x - ox, y: v.y - oy, radius: v.radius }));
+}
+
+export function glowFor(marker, { lighting, dpi, segments = [], viewers = [] }) {
   if (!marker || !marker.position) return null;
   const spec = (marker.metadata || {})[LIGHT_KEY] || {};
   const radius = lightRadius(spec.range, dpi, lighting.radius);
@@ -406,6 +513,16 @@ export function glowFor(marker, { lighting, dpi, segments = [] }) {
       || !Number.isFinite(marker.position.y)) return null;
 
   const centre = { x: marker.position.x, y: marker.position.y };
+
+  /* THE PRE-GATE. When the lamp is only to show where somebody can see,
+   * and nobody's sight reaches it at all, there is nothing to draw --
+   * so the effect is not created rather than created and masked to
+   * nothing. An unexplored building costs no shader time at all, which
+   * is the common case and the whole reason this is affordable. */
+  const seen = lighting.seenOnly
+    ? viewersFor(centre, radius, viewers) : [];
+  if (lighting.seenOnly && !seen.length) return null;
+
   const rgb = (lighting.tint ? parseLightColour(lighting.tint) : null)
     || parseLightColour(spec.color) || WARM;
   const occ = lighting.shadows
@@ -420,11 +537,20 @@ export function glowFor(marker, { lighting, dpi, segments = [] }) {
     { name: "rate", value: 2.2 * lighting.speed },
     { name: "seed", value: seedFrom(marker.id) },
     { name: "segCount", value: occ.length },
+    // Zero means "nobody is masking this", which the shader reads as
+    // fully seen -- so switching the setting off needs no other change.
+    { name: "viewerCount", value: seen.length },
   ];
   for (let i = 0; i < MAX_OCCLUDERS; i++) {
     const s = occ[i];
     uniforms.push({ name: `segA${i}`, value: s ? { x: s[0].x, y: s[0].y } : { x: 0, y: 0 } });
     uniforms.push({ name: `segB${i}`, value: s ? { x: s[1].x, y: s[1].y } : { x: 0, y: 0 } });
+  }
+  for (let i = 0; i < MAX_VIEWERS; i++) {
+    const v = seen[i];
+    uniforms.push({ name: `viewer${i}`,
+                    value: v ? { x: v.x, y: v.y, z: v.radius }
+                             : { x: 0, y: 0, z: 0 } });
   }
 
   return {
@@ -464,22 +590,37 @@ export function planGlows(markers, opts) {
  * compare. The flicker survives a rebuild regardless -- `time` is the
  * host's clock, not an item's -- but the churn is not worth paying.
  */
+/* What changed, split by whether it can be changed in place.
+ *
+ * An effect's UNIFORMS can be updated; its position and size cannot --
+ * or rather they can, but a standalone effect's box is what the shader's
+ * coordinate space is built from, so moving it means the occluders and
+ * viewers inside it are all in the wrong place and have to be recomputed
+ * anyway. So the two are separated:
+ *
+ *   update   same box, different numbers. This is the hot path, and the
+ *            reason it exists: a token walking past a lamp changes the
+ *            viewer uniforms on every frame of the drag, and tearing
+ *            down and rebuilding a dozen shaders sixty times a second to
+ *            express that would be absurd.
+ *   add/remove   a new lamp, a lamp that left, or a box that resized.
+ */
 export function diffGlows(plan, previous) {
-  const key = (g) => JSON.stringify(g);
-  const now = new Map(plan.map((g) => [g.of, key(g)]));
+  const shapeKey = (g) =>
+    `${g.kind}|${g.position.x},${g.position.y}|${g.width}x${g.height}`;
+  const entry = (g) => ({ shape: shapeKey(g), uniforms: JSON.stringify(g.uniforms) });
+  const now = new Map(plan.map((g) => [g.of, entry(g)]));
   const was = previous instanceof Map ? previous : new Map();
-  const changed = [];
-  for (const [id, k] of now) if (was.get(id) !== k) changed.push(id);
-  const gone = [];
-  for (const id of was.keys()) if (!now.has(id)) gone.push(id);
-  return {
-    add: plan.filter((g) => changed.includes(g.of)),
-    /* A changed glow is removed and re-added: an effect's uniforms can be
-     * updated in place, but its position and size cannot, and a lamp
-     * whose radius multiplier moved changes both. A glow that is merely
-     * NEW has nothing to remove, which is the common case on the first
-     * pass after a scene opens. */
-    remove: [...gone, ...changed.filter((id) => was.has(id))],
-    next: now,
-  };
+
+  const add = [];
+  const update = [];
+  const remove = [];
+  for (const g of plan) {
+    const before = was.get(g.of);
+    if (!before) { add.push(g); continue; }
+    if (before.shape !== entry(g).shape) { remove.push(g.of); add.push(g); continue; }
+    if (before.uniforms !== entry(g).uniforms) update.push(g);
+  }
+  for (const id of was.keys()) if (!now.has(id)) remove.push(id);
+  return { add, update, remove, next: now };
 }

@@ -465,8 +465,14 @@ check("and the warning is attached to the layer, not the status line",
 /* Driven through the real <input type=file>, with real File objects, so
  * the whole path is exercised: read -> parse -> plan -> align -> create
  * Wall items -> write the layer config. */
-const uvtt = (floor) => JSON.stringify({
+/* `env` is Dungeon Alchemist's environment block. Its default here is a
+ * floor exported WITH lighting baked into the picture, which is what its
+ * export dialog does unless told otherwise -- and the case where this
+ * extension's lamps are fighting light somebody already painted. */
+const uvtt = (floor, env = { baked_lighting: true, ambient_light: "ffffffff" }) =>
+  JSON.stringify({
   format: 0.3,
+  environment: env,
   resolution: { map_origin: { x: 2, y: 1 }, map_size: { x: 10, y: 10 },
                 pixels_per_grid: 256 },
   line_of_sight: [[{ x: 7, y: 2 }, { x: 7, y: 2.5 }],
@@ -1198,6 +1204,104 @@ check("and turning it up explains what it is doing instead",
 check("the lamps are selectable, since there is nothing on the map to click",
       [...document.querySelectorAll("#lightBody button")]
         .some((b) => /Select this floor's lamps/.test(b.textContent)));
+
+/* --- windows, and who gets to see the light ------------------------ */
+check("a window can be told to stop light, or not",
+      /Windows stop light too/.test($("#lightBody").textContent),
+      $("#lightBody").textContent.slice(0, 200));
+const winSwitch = () => {
+  const l = lightCheck(/windows stop light/i);
+  return l && l.querySelector("input");
+};
+check("and it starts out blocking, because a lamp otherwise spills outdoors",
+      winSwitch().checked === true);
+winSwitch().click();
+await waitFor("the window setting to be saved",
+  () => normaliseConfig(mock.store.metadata[CONFIG_KEY])
+          .lighting.windowsBlockLight === false);
+check("switching it off says what that means",
+      /shows at its windows/.test($("#lightBody").textContent),
+      $("#lightBody").textContent.slice(-240));
+winSwitch().click();
+await waitFor("it to go back",
+  () => normaliseConfig(mock.store.metadata[CONFIG_KEY])
+          .lighting.windowsBlockLight === true);
+
+/* The complaint: lamps lit rooms nobody had been in, so an unexplored
+ * building glowed room by room through the fog. */
+const seenSwitch = () => {
+  const l = lightCheck(/only light what a token can see/i);
+  return l && l.querySelector("input");
+};
+check("lamps wait to be seen, by default",
+      seenSwitch().checked === true
+      && normaliseConfig(mock.store.metadata[CONFIG_KEY]).lighting.seenOnly === true);
+seenSwitch().click();
+await waitFor("the rule to be switched off",
+  () => normaliseConfig(mock.store.metadata[CONFIG_KEY]).lighting.seenOnly === false);
+check("and turning it off warns that the plan will show through the fog",
+      /shows through the fog/.test($("#lightBody").textContent),
+      $("#lightBody").textContent.slice(-240));
+seenSwitch().click();
+await waitFor("the rule to come back",
+  () => normaliseConfig(mock.store.metadata[CONFIG_KEY]).lighting.seenOnly === true);
+
+/* --- what the export dialog decided -------------------------------- */
+/* Whether the artwork already has its lighting painted in is the single
+ * biggest thing deciding whether any of this looks right, and it is
+ * decided in Dungeon Alchemist rather than here. The file says which. */
+check("a baked-in export is called out, because the glow cannot win against it",
+      /exported WITH its lighting baked in/.test($("#lightBody").textContent),
+      $("#lightBody").textContent.slice(0, 300));
+
+// Re-import the same floor, this time exported unlit.
+await saveCfg((c) => { c.lighting.glow = false; c.lighting.emit = false; });
+/* The map has to be selected again: "Select this floor's lamps" above
+ * moved the selection onto the lamps, and an import with no map selected
+ * correctly refuses to guess which corner to align to. */
+mock.setSelection(["item-map2"]);
+await waitFor("the panel to notice the map again",
+              () => $("#selBadge").textContent.includes("Tavern map"));
+document.getElementById("importDetails").open = true;
+/* The previous plan is cleared FIRST, by choosing no files at all, and
+ * the wait below is on the Import button coming back. Without that the
+ * button was already enabled from a file left pending by an earlier
+ * import, so waiting on it returned at once and imported the stale plan
+ * -- the config came back saying the artwork was baked, which was the
+ * previous file talking. */
+const filePicker = () => document.querySelector("#importBody input[type=file]");
+filePicker().files = new DataTransfer().files;
+filePicker().dispatchEvent(new Event("change"));
+await waitFor("the previous plan to clear", () => !importButton());
+
+const dtU = new DataTransfer();
+dtU.items.add(new File([uvtt(0, { baked_lighting: false, ambient_light: "ff404a6e" })],
+                       "Unlit_00.dd2vtt", { type: "application/json" }));
+filePicker().files = dtU.files;
+filePicker().dispatchEvent(new Event("change"));
+const unlitBtn = await waitFor("the unlit file to be planned",
+  () => { const b = importButton(); return b && !b.disabled ? b : null; });
+unlitBtn.click();
+await waitFor("the unlit import to finish",
+  () => /exported UNLIT/.test($("#status").textContent));
+
+const after2 = normaliseConfig(mock.store.metadata[CONFIG_KEY]);
+check("an unlit export switches the lighting on by itself",
+      after2.lighting.glow === true && after2.lighting.emit === true,
+      JSON.stringify(after2.lighting));
+check("and takes its shadow colour from the file's own ambient light",
+      after2.lighting.ambientTint === "#404a6e",
+      after2.lighting.ambientTint);
+/* How far the picture still has to be brought down. A flat render at a
+ * dark ambient is already dark; dimming it again by the amount a bright
+ * one needs would just lose the floor. */
+check("and dims by less than it would for a bright one",
+      after2.lighting.ambient > 0 && after2.lighting.ambient < 0.55,
+      String(after2.lighting.ambient));
+check("the floor records what the file said, so the panel can explain itself",
+      after2.layers[0].bakedLighting === false
+      && after2.layers[0].ambientLight === "ff404a6e",
+      JSON.stringify([after2.layers[0].bakedLighting, after2.layers[0].ambientLight]));
 
 document.title = failures === 0 ? "SMOKE_PASS" : `SMOKE_FAIL_${failures}`;
 flush();

@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import {
   parseLightColour, lightBrightness, lightRadius, seedFrom,
   geometrySegments, occludersFor, glowFor, planGlows, diffGlows,
-  GLOW_SKSL, MAX_OCCLUDERS,
+  GLOW_SKSL, MAX_OCCLUDERS, MAX_VIEWERS, viewersFor,
   AMBIENT_SKSL, AMBIENT_BLEND, GLOW_BLEND, ambientColour, planAmbient,
 } from "./lightfx.mjs";
 import { LIGHT_KEY, defaultConfig, normaliseConfig } from "./config.mjs";
@@ -27,6 +27,17 @@ const lamp = (over = {}) => ({
   position: { x: 1000, y: 800 },
   metadata: { [LIGHT_KEY]: { range: 4, intensity: 3, color: "ffFFEBBF", ...over } },
 });
+
+/* A token with vision, standing next to the lamp.
+ *
+ * Supplied to almost every test here because the default is that a lamp
+ * lights nothing until somebody can see it -- the same rule Dynamic Fog
+ * calls a secondary light. Without a viewer the honest answer to "what
+ * does this lamp draw" is "nothing", which is correct and makes a poor
+ * fixture for testing everything else. */
+const SEER = { x: 1100, y: 800, radius: 900 };
+const seen = (over = {}) => ({ lighting: lighting(), dpi: 150, segments: [],
+                               viewers: [SEER], ...over });
 
 test("a Universal VTT colour is read at either width", () => {
   // Dungeon Alchemist writes AARRGGBB; other tools write RRGGBB. Reading
@@ -75,9 +86,9 @@ test("only walls that block become occluders", () => {
     { kind: "wall", blocks: true, p: [0, 0, Infinity, 0] }, // unusable
     null,
   ]);
-  // Two segments from the first polyline and nothing else: an open door
-  // and a window are imported with blocks false, and a shadow across a
-  // doorway is exactly the artefact that gives away.
+  // Two segments from the first polyline and nothing else. The open door
+  // is a gap: a shadow lying across a doorway is exactly the artefact
+  // that gives the whole thing away.
   assert.equal(segs.length, 2);
   assert.deepEqual(segs[0], [{ x: 0, y: 0 }, { x: 100, y: 0 }]);
 });
@@ -100,7 +111,7 @@ test("never more occluders than the shader has uniforms for", () => {
 });
 
 test("the glow is a box with the lamp at its middle", () => {
-  const g = glowFor(lamp(), { lighting: lighting(), dpi: 150, segments: [] });
+  const g = glowFor(lamp(), seen());
   // A standalone effect draws a rectangle from its position, so the
   // position is the corner and the lamp is half a width in.
   assert.equal(g.width, 1200);
@@ -110,7 +121,7 @@ test("the glow is a box with the lamp at its middle", () => {
 });
 
 test("a lamp with no usable position gets no glow", () => {
-  const opts = { lighting: lighting(), dpi: 150, segments: [] };
+  const opts = seen();
   assert.equal(glowFor(null, opts), null);
   assert.equal(glowFor({ id: "x" }, opts), null);
   assert.equal(glowFor({ id: "x", position: { x: NaN, y: 0 } }, opts), null);
@@ -118,22 +129,21 @@ test("a lamp with no usable position gets no glow", () => {
 
 test("the file's colour is used, and a scene tint overrides it", () => {
   const tintOf = (g) => g.uniforms.find((u) => u.name === "tint").value;
-  const own = tintOf(glowFor(lamp(), { lighting: lighting(), dpi: 150 }));
+  const own = tintOf(glowFor(lamp(), seen()));
   assert.ok(own.z < own.x, "the file's candle white is warm");
-  const forced = tintOf(glowFor(lamp(), {
-    lighting: lighting({ tint: "#0000ff" }), dpi: 150,
-  }));
+  const forced = tintOf(glowFor(lamp(),
+    seen({ lighting: lighting({ tint: "#0000ff" }) })));
   assert.deepEqual(forced, { x: 0, y: 0, z: 1 });
   // A lamp the file gave no colour still lights, warmly.
-  const none = tintOf(glowFor(lamp({ color: null }), { lighting: lighting(), dpi: 150 }));
+  const none = tintOf(glowFor(lamp({ color: null }), seen()));
   assert.ok(none.x > none.z);
 });
 
 test("switching shadows off stops the walls being sent at all", () => {
   const segs = [[{ x: 1000, y: 0 }, { x: 1000, y: 2000 }]];
-  const count = (sh) => glowFor(lamp(), {
-    lighting: lighting({ shadows: sh }), dpi: 150, segments: segs,
-  }).uniforms.find((u) => u.name === "segCount").value;
+  const count = (sh) => glowFor(lamp(),
+    seen({ lighting: lighting({ shadows: sh }), segments: segs }))
+    .uniforms.find((u) => u.name === "segCount").value;
   assert.equal(count(true), 1);
   assert.equal(count(false), 0);
 });
@@ -148,9 +158,7 @@ test("switching shadows off stops the walls being sent at all", () => {
 test("the shader declares exactly the uniforms a glow passes", () => {
   const declared = new Set(
     [...GLOW_SKSL.matchAll(/uniform\s+\w+\s+(\w+)\s*;/g)].map((m) => m[1]));
-  const passed = new Set(glowFor(lamp(), {
-    lighting: lighting(), dpi: 150, segments: [],
-  }).uniforms.map((u) => u.name));
+  const passed = new Set(glowFor(lamp(), seen()).uniforms.map((u) => u.name));
 
   // `size` and `time` are the host's: declared, never passed. They are
   // also the whole reason an animated effect is possible.
@@ -164,7 +172,7 @@ test("every occluder slot is filled, used or not", () => {
   // The shader's loop is unrolled over all MAX_OCCLUDERS slots because
   // uniforms cannot be indexed, so a slot left unpassed is an unset
   // uniform in a shader that still reads it.
-  const g = glowFor(lamp(), { lighting: lighting(), dpi: 150, segments: [] });
+  const g = glowFor(lamp(), seen());
   for (let i = 0; i < MAX_OCCLUDERS; i++) {
     for (const n of [`segA${i}`, `segB${i}`]) {
       const u = g.uniforms.find((x) => x.name === n);
@@ -177,30 +185,31 @@ test("every occluder slot is filled, used or not", () => {
 });
 
 test("no glows at all while the glow is switched off", () => {
-  assert.deepEqual(planGlows([lamp()], {
-    lighting: lighting({ glow: false }), dpi: 150,
-  }), []);
-  assert.equal(planGlows([lamp()], { lighting: lighting(), dpi: 150 }).length, 1);
+  assert.deepEqual(planGlows([lamp()],
+    seen({ lighting: lighting({ glow: false }) })), []);
+  assert.equal(planGlows([lamp()], seen()).length, 1);
   assert.equal(defaultConfig().lighting.glow, false,
                "an import must not change how the table looks unasked");
 });
 
 test("an unchanged scene is an empty diff", () => {
-  const opts = { lighting: lighting(), dpi: 150, segments: [] };
+  const opts = seen();
   const plan = planGlows([lamp()], opts);
   const first = diffGlows(plan, new Map());
   assert.deepEqual(first.add.map((g) => g.of), ["lamp-1"]);
   assert.deepEqual(first.remove, []);
+  assert.deepEqual(first.update, []);
 
   // The hot path: the scene emits a change for every token drag, and a
   // lamp that did not move must cost nothing.
   const again = diffGlows(planGlows([lamp()], opts), first.next);
   assert.deepEqual(again.add, []);
   assert.deepEqual(again.remove, []);
+  assert.deepEqual(again.update, []);
 });
 
 test("a lamp that moved is rebuilt, and one that left is removed", () => {
-  const opts = { lighting: lighting(), dpi: 150, segments: [] };
+  const opts = seen();
   const before = diffGlows(planGlows([lamp()], opts), new Map());
 
   const moved = lamp();
@@ -219,13 +228,14 @@ test("a lamp that moved is rebuilt, and one that left is removed", () => {
 
 test("a wall moving into reach changes the plan", () => {
   // This is what makes the glow follow the floor: switching floors swaps
-  // the geometry, and the shadows have to follow it.
-  const base = { lighting: lighting(), dpi: 150 };
-  const open = diffGlows(planGlows([lamp()], { ...base, segments: [] }), new Map());
-  const walled = diffGlows(planGlows([lamp()], {
-    ...base, segments: [[{ x: 1000, y: 700 }, { x: 1400, y: 700 }]],
-  }), open.next);
-  assert.deepEqual(walled.add.map((g) => g.of), ["lamp-1"]);
+  // the geometry, and the shadows have to follow it. The box does not
+  // move, so it is an in-place update rather than a rebuild.
+  const open = diffGlows(planGlows([lamp()], seen()), new Map());
+  const walled = diffGlows(planGlows([lamp()], seen({
+    segments: [[{ x: 1000, y: 700 }, { x: 1400, y: 700 }]],
+  })), open.next);
+  assert.deepEqual(walled.update.map((g) => g.of), ["lamp-1"]);
+  assert.deepEqual(walled.add, []);
 });
 
 /* ------------------------------------------------------------------ */
@@ -304,11 +314,155 @@ test("the darkness and the lamps diff together", () => {
   // They are two halves of one effect, so they have to be added and
   // removed as one -- a floor dimmed with the lamps missing is a black
   // map, which is worse than no lighting at all.
-  const opts = { lighting: lighting(), dpi: 150, segments: [] };
+  const opts = seen();
   const plan = [planAmbient(RECT, opts.lighting), ...planGlows([lamp()], opts)];
   const first = diffGlows(plan, new Map());
   assert.deepEqual(first.add.map((g) => g.of), ["ambient", "lamp-1"]);
 
   const off = diffGlows([], first.next);
   assert.deepEqual(off.remove.sort(), ["ambient", "lamp-1"]);
+});
+
+/* ------------------------------------------------------------------ */
+/* Only light what somebody can see                                    */
+/* ------------------------------------------------------------------ */
+/* The complaint: "the lights also light up stuff that isnt viewed by the
+ * player even if its in fog". A lamp lit its room whether or not any
+ * token had ever been there, so an unexplored building glowed room by
+ * room through the fog and gave away its own floor plan. */
+
+test("a lamp nobody can see is not drawn at all", () => {
+  // Not drawn and masked to nothing -- not drawn. An unexplored building
+  // costs no shader time, which is what makes the per-pixel masking
+  // affordable in the rooms that are lit.
+  assert.equal(glowFor(lamp(), seen({ viewers: [] })), null);
+  assert.equal(glowFor(lamp(), seen({
+    viewers: [{ x: 99999, y: 0, radius: 300 }],
+  })), null, "a token far away sees nothing here");
+});
+
+test("switching the rule off lights every lamp again", () => {
+  const g = glowFor(lamp(), seen({
+    lighting: lighting({ seenOnly: false }), viewers: [],
+  }));
+  assert.ok(g, "no viewer is needed");
+  // The shader reads zero viewers as "fully seen", so turning the setting
+  // off needs no second code path anywhere.
+  assert.equal(g.uniforms.find((u) => u.name === "viewerCount").value, 0);
+});
+
+test("a viewer's sight only has to REACH the lamp, not stand in it", () => {
+  // A token in a doorway lighting the room beyond is the normal case, so
+  // the test is on whether its vision reaches the pool -- not on whether
+  // the token is inside it.
+  const radius = 600;                            // 4 cells at dpi 150
+  const centre = { x: 1000, y: 800 };
+  const just = viewersFor(centre, radius, [{ x: 1000 + 1000, y: 800, radius: 500 }]);
+  assert.equal(just.length, 1, "600 + 500 reaches 1000 away");
+  const not = viewersFor(centre, radius, [{ x: 1000 + 1200, y: 800, radius: 500 }]);
+  assert.equal(not.length, 0);
+});
+
+test("viewers arrive in the box's coordinates, nearest first", () => {
+  const near = { x: 1000, y: 800, radius: 400 };
+  const far = { x: 1300, y: 800, radius: 400 };
+  const v = viewersFor({ x: 1000, y: 800 }, 600, [far, near]);
+  assert.equal(v[0].x, 600, "the lamp's own position, box-local");
+  assert.ok(v[0].x < v[1].x, "nearest first");
+});
+
+test("never more viewers than the shader has uniforms for", () => {
+  const many = Array.from({ length: 10 },
+    (_, i) => ({ x: 1000 + i, y: 800, radius: 900 }));
+  assert.equal(viewersFor({ x: 1000, y: 800 }, 600, many).length, MAX_VIEWERS);
+  // ...and every slot is still passed, used or not, or the shader reads
+  // an unset uniform.
+  const g = glowFor(lamp(), seen({ viewers: many }));
+  for (let i = 0; i < MAX_VIEWERS; i++) {
+    assert.ok(g.uniforms.find((u) => u.name === `viewer${i}`), `viewer${i}`);
+  }
+});
+
+test("a viewer with no usable range is ignored, not treated as blind", () => {
+  for (const bad of [0, -1, NaN, undefined]) {
+    assert.deepEqual(viewersFor({ x: 0, y: 0 }, 100,
+      [{ x: 0, y: 0, radius: bad }]), [], JSON.stringify(bad));
+  }
+});
+
+test("a token walking past a lamp is an update, not a rebuild", () => {
+  /* The hot path, and the reason diffGlows separates the two. A drag
+   * emits a change per frame; the lamp has not moved, so its box has
+   * not, and only the viewer numbers have. Tearing down and rebuilding a
+   * dozen shaders to express that would be absurd. */
+  const first = diffGlows(planGlows([lamp()], seen()), new Map());
+  const moved = diffGlows(planGlows([lamp()], seen({
+    viewers: [{ ...SEER, x: SEER.x + 40 }],
+  })), first.next);
+  assert.deepEqual(moved.update.map((g) => g.of), ["lamp-1"]);
+  assert.deepEqual(moved.add, []);
+  assert.deepEqual(moved.remove, []);
+});
+
+test("a token walking out of range removes the glow", () => {
+  const first = diffGlows(planGlows([lamp()], seen()), new Map());
+  const gone = diffGlows(planGlows([lamp()], seen({ viewers: [] })), first.next);
+  assert.deepEqual(gone.remove, ["lamp-1"]);
+  assert.deepEqual(gone.add, []);
+});
+
+/* ------------------------------------------------------------------ */
+/* Windows                                                             */
+/* ------------------------------------------------------------------ */
+
+test("a window stops light by default, and lets it through when told", () => {
+  /* Whether a window stops light is a CHOICE, not a fact, so the setting
+   * decides it outright rather than reading the `blocks` flag -- that
+   * flag is about SIGHT, and Smoke wants a window to block sight, which
+   * meant a window always blocked the glow with no way to say otherwise. */
+  const geo = [{ kind: "window", blocks: true, p: [0, 0, 100, 0] }];
+  assert.equal(geometrySegments(geo).length, 1, "blocking is the default");
+  assert.equal(geometrySegments(geo, { windowsBlockLight: false }).length, 0);
+  // Even a window an older import recorded as non-blocking obeys the
+  // setting, so the toggle is the whole answer rather than half of it.
+  const old = [{ kind: "window", blocks: false, p: [0, 0, 100, 0] }];
+  assert.equal(geometrySegments(old, { windowsBlockLight: true }).length, 1);
+});
+
+test("an open doorway always lets light through", () => {
+  // A shadow lying across a doorway is the artefact that gives the whole
+  // thing away, and a door standing open is a gap.
+  const door = [{ kind: "door", blocks: false, p: [0, 0, 100, 0] }];
+  for (const w of [true, false]) {
+    assert.equal(geometrySegments(door, { windowsBlockLight: w }).length, 0, `${w}`);
+  }
+  // A closed one is a wall.
+  assert.equal(geometrySegments(
+    [{ kind: "door", blocks: true, p: [0, 0, 100, 0] }]).length, 1);
+});
+
+/* ------------------------------------------------------------------ */
+/* The falloff                                                         */
+/* ------------------------------------------------------------------ */
+
+test("the falloff has no plateau and no clamp", () => {
+  /* Both of those read as an edge rather than as light falling off. The
+   * falloff was a smoothstep, which is flat at BOTH ends, so the middle
+   * of the pool sat at full brightness and the whole gradient was
+   * squeezed into a ring around it; and the result was then hard-clamped
+   * at 1.0, so a bright lamp had a flat white disc in it with a visible
+   * rim where it came off the limit -- which the flicker made breathe. */
+  assert.doesNotMatch(GLOW_SKSL, /fall \* \(3\.0 - 2\.0 \* fall\)/,
+                      "the smoothstep plateau is gone");
+  assert.match(GLOW_SKSL, /fall = fall \* fall;/);
+  assert.doesNotMatch(GLOW_SKSL, /clamp\(brightness/, "the hard clamp is gone");
+  assert.match(GLOW_SKSL, /1\.0 - exp\(-1\.6 \* x\)/, "a soft knee instead");
+});
+
+test("the shader still declares exactly what a glow passes, viewers included", () => {
+  const declared = new Set(
+    [...GLOW_SKSL.matchAll(/uniform\s+\w+\s+(\w+)\s*;/g)].map((m) => m[1]));
+  declared.delete("size"); declared.delete("time");
+  const passed = new Set(glowFor(lamp(), seen()).uniforms.map((u) => u.name));
+  assert.deepEqual([...declared].sort(), [...passed].sort());
 });
