@@ -1,11 +1,10 @@
 /* The pool of light under a lamp, and the shadows the walls cast in it.
  *
- * WHY THIS EXISTS AT ALL. A map file brings its lamps along, and handing
- * them to a fog extension gets them half right: Dynamic Fog will light
- * the map from them, but it reads its OWN walls, and this extension
- * writes Smoke & Spectre's. So the light poured straight through every
- * wall, and through every floor at once, because nothing in that
- * extension knows this one has floors.
+ * WHY THIS EXISTS AT ALL. A map file brings its lamps along, and a fog
+ * extension can light the map from them -- but only within what it can
+ * see. It knows its own vision lines and nothing about floors, so what it
+ * gives is a pool of light that is on or off, with no flicker and no
+ * sense of being one storey of a building.
  *
  * Owlbear does have a real escape hatch for this, found by reading the
  * Weather extension: an EFFECT item carries a fragment shader (SKSL,

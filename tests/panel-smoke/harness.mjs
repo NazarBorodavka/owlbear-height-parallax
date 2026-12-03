@@ -616,11 +616,18 @@ check("and emits nothing until it is switched on",
         !("rodeo.owlbear.dynamic-fog/light" in l.metadata)
         && !(`${SMOKE}/hasVision` in l.metadata)),
       JSON.stringify(ofKind("light")[0] && ofKind("light")[0].metadata));
-/* The other fog extension is a config switch, not a rewrite. */
-await saveCfg((c) => { c.fogSystem = "fog"; });
-check("switching to Dynamic Fog is just a setting",
-      normaliseConfig(mock.store.metadata[CONFIG_KEY]).fogSystem === "fog");
-await saveCfg((c) => { c.fogSystem = "smoke"; });
+/* There is one wall format and it is Smoke's. Producing Dynamic Fog's as
+ * well used to be a setting, and "both" meant two sets of wall items
+ * created in two writes -- which arrived a frame apart and sat on the map
+ * out of step with each other. */
+check("nothing is made for any other fog extension",
+      imported.every((i) => !Object.keys(i.metadata)
+        .some((k) => k.startsWith("rodeo.owlbear.dynamic-fog"))),
+      JSON.stringify(imported.map((i) => Object.keys(i.metadata)).flat()));
+check("and every wall is one of Smoke's own curves",
+      ofKind("wall").concat(ofKind("object"), ofKind("door"))
+        .every((i) => i.type === "CURVE" && i.layer === "POINTER"),
+      imported.map((i) => `${i.metadata[WALL_KEY].kind}:${i.type}`).join(","));
 
 /* Smoke's vision lines are deliberately NOT attached: the ones its own
  * tools create carry no attachedTo, and ours being children of the map
@@ -1073,7 +1080,6 @@ check("and it reports where each key lives",
  * rather than by writing config, because "the switch does nothing until
  * you change floors" was exactly the bug. */
 await saveCfg((c) => {
-  c.fogSystem = "smoke";
   c.lighting.emit = false;
   c.lighting.glow = false;
 });
@@ -1122,7 +1128,14 @@ check("and NOT in the format that ignored the walls",
 /* Switching floors has to take the lamps with it. A lamp left behind
  * lights a floor nobody is looking at -- and through its walls, since the
  * fog extension reading it knows nothing about floors. */
+/* Toggled twice in quick succession on purpose. Each of these passes
+ * reconciles the scene against the config, and an event arriving while
+ * one is in flight used to be DROPPED -- so a floor switch at the wrong
+ * moment left the previous floor's walls and lamps in the scene with no
+ * event coming to correct it. */
 await saveCfg((c) => { c.layers[2].enabled = false; });
+await saveCfg((c) => { c.layers[1].enabled = false; });
+await saveCfg((c) => { c.layers[1].enabled = true; });
 await waitFor("the lamp to follow its floor",
   () => lampsInScene().length === 1
         && lampsInScene()[0].metadata[WALL_KEY].layer === 1);

@@ -26,8 +26,7 @@
  *     the kind of competition that work was trying to avoid.
  */
 import OBR, {
-  buildPath, buildLine, buildShape, buildCurve, buildImage, buildImageUpload,
-  Command,
+  buildPath, buildShape, buildCurve, buildImage, buildImageUpload,
 } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import {
   CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, FOG_KEY, LIGHT_KEY,
@@ -272,23 +271,55 @@ async function syncVisibility() {
  * GM's client only, and only when something actually differs, so the
  * tracker's constant position writes cost nothing here either.
  */
-let applyingWalls = false;
+/* One at a time, and never a dropped change.
+ *
+ * These passes all read the scene, work out a difference and write it,
+ * and they are all triggered by events that can arrive while one is
+ * already in flight -- a layer toggled twice quickly, a metadata change
+ * echoing back, a token being dragged. Each one therefore needs a guard,
+ * and the guard has to COALESCE rather than drop.
+ *
+ * Dropping is the obvious version and it is subtly wrong: a floor switch
+ * that arrives mid-pass is simply lost, and the scene is left showing the
+ * previous floor's walls with no event coming to correct it. That is
+ * exactly what happened -- the walls followed the floor only when the
+ * timing happened to be kind, and adding one more `await` to the pass
+ * widened the window enough to make it the normal case.
+ *
+ * So a call made while busy sets a flag, and the pass runs once more when
+ * the current one finishes. At most one extra run, however many calls
+ * arrive, because the pass is a reconciliation: running it once from the
+ * final state is the same as running it once per event.
+ */
+function coalesced(label, body) {
+  let running = false;
+  let again = false;
+  return async function run() {
+    if (!mayWriteVisibility()) return;
+    if (running) { again = true; return; }
+    running = true;
+    try {
+      await body();
+    } catch (e) {
+      setStatus(`${label}: ${describeError(e)}`, "bad");
+      recordError(e && e.cause !== undefined ? e.cause : e);
+    } finally {
+      running = false;
+    }
+    if (again) { again = false; await run(); }
+  };
+}
 
 /* The event-driven wrapper. Reports its own failures, because nothing is
  * waiting on it: it runs because a layer was toggled, by this client or
- * another one. */
-async function syncWallActivation() {
-  if (!mayWriteVisibility() || applyingWalls) return;
-  applyingWalls = true;
-  try {
-    await rebuildFloor();
-  } catch (e) {
-    setStatus(`Could not update which walls exist: ${describeError(e)}`, "bad");
-    recordError(e && e.cause !== undefined ? e.cause : e);
-  } finally {
-    applyingWalls = false;
-  }
-}
+ * another one. The import calls rebuildFloor directly instead, so that a
+ * failure is reported as part of the import. */
+const syncWallActivation = coalesced("Could not update which walls exist",
+  () => (applyingWalls ? undefined : rebuildFloor()));
+
+/* Held by the import across its whole run, so the metadata echo of its
+ * own writes cannot start a rebuild racing the one it awaits itself. */
+let applyingWalls = false;
 
 /* Leave exactly the shown floor's walls and lamps in the scene.
  *
@@ -313,24 +344,13 @@ async function rebuildFloor() {
       await OBR.scene.items.deleteItems(remove);
     }
     const f = slot === null ? null : cfg.layers[slot];
-    const wantSmoke = cfg.fogSystem === "smoke" || cfg.fogSystem === "both";
-    const wantFog = cfg.fogSystem === "fog" || cfg.fogSystem === "both";
     const dpi = await gridDpi();
-    const stroke = Math.max(2, dpi / 30);
     const toAdd = [];
     for (const g of build) {
-      const points = geometryPoints(g);
-      const blocking = g.blocks !== false;
-      if (wantSmoke) {
-        toAdd.push(smokeVisionLine(points, g.kind, blocking, {
-          layer: slot, source: f.label, kind: g.kind,
-        }));
-      }
-      if (wantFog) {
-        toAdd.push(g.kind === "door" || g.kind === "window"
-          ? fogDoorItem(points, g.kind, blocking, slot, f.label, stroke)
-          : fogWallItem(points, g.kind, slot, f.label, stroke));
-      }
+      toAdd.push(smokeVisionLine(geometryPoints(g), g.kind,
+                                 g.blocks !== false, {
+        layer: slot, source: f.label, kind: g.kind,
+      }));
     }
     for (const l of lights) toAdd.push(lampMarker(l, slot, f.label, dpi));
 
@@ -355,33 +375,21 @@ async function rebuildFloor() {
  * whose metadata would actually differ, which is what keeps this off the
  * hot path -- dragging a token must not rewrite every lamp in the
  * building. */
-let applyingEmission = false;
-
-async function syncLampEmission() {
-  if (!mayWriteVisibility() || applyingEmission) return;
-  const dpi = await gridDpi();
+const syncLampEmission = coalesced("Could not update the lamps", async () => {
   const updates = planLampEmission(cfg, allItems, {
-    lightKey: LIGHT_KEY, wallKey: WALL_KEY, dpi,
-    feetPerCell: gridFeetPerCell,
+    lightKey: LIGHT_KEY, wallKey: WALL_KEY, feetPerCell: gridFeetPerCell,
   });
   if (!updates.length) return;
-  applyingEmission = true;
-  try {
-    const byId = new Map(updates.map((u) => [u.id, u]));
-    await OBR.scene.items.updateItems([...byId.keys()], (drafts) => {
-      for (const d of drafts) {
-        const u = byId.get(d.id);
-        if (!u) continue;
-        for (const k of u.unset) delete d.metadata[k];
-        Object.assign(d.metadata, u.set);
-      }
-    });
-  } catch (e) {
-    setStatus(`Could not update the lamps: ${describeError(e)}`, "bad");
-  } finally {
-    applyingEmission = false;
-  }
-}
+  const byId = new Map(updates.map((u) => [u.id, u]));
+  await OBR.scene.items.updateItems([...byId.keys()], (drafts) => {
+    for (const d of drafts) {
+      const u = byId.get(d.id);
+      if (!u) continue;
+      for (const k of u.unset) delete d.metadata[k];
+      Object.assign(d.metadata, u.set);
+    }
+  });
+});
 
 /* Bind a floor's artwork to its floor the moment it appears.
  *
@@ -1281,56 +1289,41 @@ function updateParallaxLoop() {
 /* ------------------------------------------------------------------ */
 /* Fog and vision                                                      */
 /* ------------------------------------------------------------------ */
-/* Collected here rather than scattered through the importer: which fog
- * extension the walls are made for, what happens to the floors that are
- * not being shown, and the fog this extension generates itself. None of
- * it is about importing, and all of it is about what the table sees. */
+/* Collected here rather than scattered through the importer: what happens
+ * to the floors that are not being shown, and the fog this extension
+ * generates itself. None of it is about importing, and all of it is
+ * about what the table sees. */
 function renderFog() {
   const body = $("fogBody");
   if (!body) return;
   body.innerHTML = "";
   if (!sceneReady) { body.innerHTML = `<p class="note">No scene is open.</p>`; return; }
 
-  /* There is no neutral wall format -- Owlbear has no wall item an
-   * extension can create -- so this has to be chosen, not detected. */
-  const fogRow = document.createElement("div");
-  fogRow.className = "row";
-  const fogSel = document.createElement("select");
-  for (const [value, label] of [
-    ["smoke", "Walls for: Smoke & Spectre"],
-    ["fog", "Walls for: Dynamic Fog"],
-    ["both", "Walls for: both"],
-  ]) {
-    const o = document.createElement("option");
-    o.value = value; o.textContent = label;
-    o.selected = cfg.fogSystem === value;
-    fogSel.append(o);
-  }
-  fogSel.addEventListener("change", () =>
-    saveConfig((c) => { c.fogSystem = fogSel.value; }));
-  fogRow.append(fogSel);
-  body.append(fogRow);
-
-  if (cfg.fogSystem !== "fog") {
-    const n = document.createElement("p");
-    n.className = "note";
-    n.textContent = "Only the floor you are looking at exists for Smoke: the "
-      + "others' walls and doors are deleted and rebuilt when you switch to "
-      + "them, so its markers and its line of sight are always for the floor "
-      + "on top. Its vision lines are invisible and locked, like its own, so "
-      + "you will see them only with its tools selected.";
-    body.append(n);
-    if (Array.isArray(sceneMetadata[SMOKE_BACKUP_KEY])) {
-      const er = document.createElement("div");
-      er.className = "row";
-      const u = document.createElement("button");
-      u.textContent = "Undo the elevation regions this once added";
-      u.title = "Writing Smoke's own elevation regions broke its line of "
-        + "sight, and is no longer done. This puts them back as they were.";
-      u.addEventListener("click", () => void restoreSmokeElevation());
-      er.append(u);
-      body.append(er);
-    }
+  /* There used to be a dropdown here choosing between Smoke & Spectre,
+   * the official Dynamic Fog, and both. Producing both was worse than
+   * producing either: two sets of wall items, created in two writes, so
+   * on load they arrived a frame apart and sat on the map out of step
+   * with each other. Smoke carries all of it now -- fog of war, line of
+   * sight and the lamps -- so there is nothing to choose. */
+  const n = document.createElement("p");
+  n.className = "note";
+  n.textContent = "Walls, doors, windows and lamps are all made for Smoke & "
+    + "Spectre. Only the floor you are looking at exists: the others are "
+    + "deleted and rebuilt when you switch to them, so Smoke's markers and "
+    + "its line of sight are always for the floor on top. Its vision lines "
+    + "are invisible and locked, like its own, so you will see them only "
+    + "with its tools selected.";
+  body.append(n);
+  if (Array.isArray(sceneMetadata[SMOKE_BACKUP_KEY])) {
+    const er = document.createElement("div");
+    er.className = "row";
+    const u = document.createElement("button");
+    u.textContent = "Undo the elevation regions this once added";
+    u.title = "Writing Smoke's own elevation regions broke its line of "
+      + "sight, and is no longer done. This puts them back as they were.";
+    u.addEventListener("click", () => void restoreSmokeElevation());
+    er.append(u);
+    body.append(er);
   }
 
   const winRow = document.createElement("div");
@@ -1453,22 +1446,10 @@ function renderLighting() {
 
   const emitNote = document.createElement("p");
   emitNote.className = "note";
-  emitNote.textContent = cfg.fogSystem === "fog"
-    ? "On: each lamp carries Dynamic Fog's light settings, so it is "
-      + "blocked by the walls Dynamic Fog knows about."
-    : "On: each lamp becomes a Smoke & Spectre vision source, so its "
-      + "light stops at the same vision lines sight does - and switches "
-      + "off with its floor, like a token left downstairs.";
+  emitNote.textContent = "On: each lamp becomes a Smoke & Spectre vision "
+    + "source, so its light stops at the same vision lines sight does - and "
+    + "switches off with its floor, like a token left downstairs.";
   body.append(emitNote);
-
-  if (lg.emit && cfg.fogSystem === "both") {
-    const w = document.createElement("p");
-    w.className = "note warnText";
-    w.textContent = "Walls are being made for both fog extensions, so each "
-      + "lamp carries both formats and whichever one is running will light "
-      + "from it. Running both at once means two sets of fog.";
-    body.append(w);
-  }
 
   const glowRow = document.createElement("div");
   glowRow.className = "row";
@@ -2629,16 +2610,13 @@ function renderErrorDetail() {
  * -- so an import of 48 walls failed as a single validation error with
  * nothing to say which field was wrong.
  *
- * Vision and lighting in Owlbear are supplied by the official Dynamic Fog
- * extension, which reads ordinary drawable items: a PATH on the FOG layer
- * is a wall, a LINE on the FOG layer carrying its door metadata is a
- * door, and an invisible circle SHAPE carrying its light metadata is a
- * light. These are its namespaced keys, and the shapes of the values it
- * expects are mirrored from a working importer rather than guessed.
+ * Vision in Owlbear is supplied by a fog EXTENSION reading ordinary
+ * drawable items, and this one targets Smoke & Spectre: a wall is a
+ * CURVE carrying Smoke's flags, a lamp is an invisible circle SHAPE
+ * carrying Smoke's vision settings. There is no neutral form, and
+ * producing two was worse than producing one -- see the note in
+ * config.mjs where that choice used to live.
  */
-const FOG_DOORS_KEY = "rodeo.owlbear.dynamic-fog/doors";
-const WALL_COLOUR = "#222222";
-const DOOR_COLOUR = "#ff6b3d";
 
 /* Smoke & Spectre's own format, read off items that extension created
  * rather than guessed at -- it is closed source with no published
@@ -2718,55 +2696,6 @@ function lampMarker(light, slot, label, dpi) {
 
 const stampFor = (slot, source, kind, extra) =>
   ({ [WALL_KEY]: { layer: slot, source, kind, ...extra } });
-
-/* Dynamic Fog's two shapes, built from the same stored geometry the Smoke
- * vision lines are.
- *
- * These used to be created by the import, for every floor at once, which
- * left a latent bug once the per-floor pass took over: it deletes
- * anything this extension stamped that belongs to another floor, so a
- * Dynamic Fog user's walls were deleted on the first floor switch and
- * rebuilt as Smoke curves, which Dynamic Fog cannot read. Building both
- * formats from one place, for the floor being shown, is what makes the
- * floors work for either extension. */
-const fogWallItem = (points, kind, slot, label, stroke) =>
-  buildPath()
-    .commands([
-      [Command.MOVE, points[0].x, points[0].y],
-      ...points.slice(1).map((p) => [Command.LINE, p.x, p.y]),
-    ])
-    .fillOpacity(0)
-    .strokeColor(WALL_COLOUR)
-    .strokeOpacity(1)
-    .strokeWidth(stroke)
-    .layer("FOG")
-    .name(`${label} ${kind}`)
-    .metadata(stampFor(slot, label, kind))
-    .build();
-
-const fogDoorItem = (points, kind, blocking, slot, label, stroke) => {
-  const a = points[0];
-  const b = points[points.length - 1];
-  return buildLine()
-    .startPosition(a)
-    .endPosition(b)
-    .strokeColor(DOOR_COLOUR)
-    .strokeOpacity(1)
-    .strokeWidth(stroke)
-    .layer("FOG")
-    .name(`${label} ${kind}${blocking ? "" : " (open)"}`)
-    .metadata({
-      ...stampFor(slot, label, kind),
-      [FOG_DOORS_KEY]: [{
-        // A portal imported open is a door standing open, which is the
-        // same thing as one Dynamic Fog has been told to open.
-        open: !blocking,
-        start: { index: 0, distance: 0 },
-        end: { index: 0, distance: Math.hypot(b.x - a.x, b.y - a.y) },
-      }],
-    })
-    .build();
-};
 
 /* A single non-finite coordinate makes the host reject the whole batch,
  * and it rejects without saying which item or why. Naming the cause here

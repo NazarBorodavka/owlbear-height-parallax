@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   NAMESPACE, CONFIG_KEY, HEIGHT_KEY, TRACKER_RECT_KEY, LAYER_SLOTS,
-  HEIGHT_MAX, SCHEMA_VERSION, FOG_SYSTEMS, defaultConfig, normaliseConfig, snapHeight,
+  HEIGHT_MAX, SCHEMA_VERSION, defaultConfig, normaliseConfig, snapHeight,
   isConfigured, activeLayers, itemHeight, keysWritten,
 } from "./config.mjs";
 
@@ -256,20 +256,23 @@ test("an older config keeps the arrangement it already had", () => {
                .projector.source, "synced");
 });
 
-test("the fog system is a stable, validated choice", () => {
-  // There is no neutral wall format -- Owlbear has no wall item an
-  // extension can create -- so this decides what the import produces and
-  // has to survive a reload like any other save-format field.
-  const c = defaultConfig();
-  assert.equal(c.fogSystem, "smoke");
-  assert.deepEqual(normaliseConfig(c), c);
-  for (const v of ["smoke", "fog", "both"]) {
-    assert.equal(normaliseConfig({ fogSystem: v }).fogSystem, v);
+test("the choice of fog extension is gone, and does not come back", () => {
+  /* It used to be a setting with three values: Smoke & Spectre, the
+   * official Dynamic Fog, or both. "Both" was the problem -- two sets of
+   * wall items created in two writes, arriving a frame apart and sitting
+   * on the map out of step with each other.
+   *
+   * Unknown keys are normally PRESERVED here, which is the right default
+   * for forward compatibility but wrong for a field that has been
+   * retired: a scene saved by the old build would carry `fogSystem`
+   * forward forever, and anything that went looking for it would find a
+   * value that no longer means anything. This one is dropped. */
+  assert.equal("fogSystem" in defaultConfig(), false);
+  for (const v of ["smoke", "fog", "both", "nonsense"]) {
+    assert.equal("fogSystem" in normaliseConfig({ fogSystem: v }), false, v);
   }
-  for (const bad of ["dynamic", "", null, 7, {}]) {
-    assert.equal(normaliseConfig({ fogSystem: bad }).fogSystem, "smoke",
-                 `for ${JSON.stringify(bad)}`);
-  }
+  // ...while a key this build genuinely does not know is still kept.
+  assert.equal(normaliseConfig({ somethingNewer: 3 }).somethingNewer, 3);
 });
 
 test("parallax is a saved switch, and off unless asked for", () => {

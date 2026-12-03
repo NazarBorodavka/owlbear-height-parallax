@@ -207,9 +207,12 @@ export const SMOKE_VISION_KEYS = {
   outAngle: `${SMOKE_NS}/visionOutAngle`,
   dark: `${SMOKE_NS}/visionDark`,
 };
-/* The official Dynamic Fog extension's light, for a table running that
- * instead. An invisible circle carrying this key is a light source. */
-export const FOG_LIGHT_KEY = "rodeo.owlbear.dynamic-fog/light";
+/* The official Dynamic Fog extension's light. Kept only so it can be
+ * REMOVED: a lamp imported by an earlier build carries this key, and
+ * leaving it behind is what made the lamps light the whole building
+ * through its walls -- Dynamic Fog reads Dynamic Fog's walls, and this
+ * extension writes Smoke's. Never written. */
+export const STALE_FOG_LIGHT_KEY = "rodeo.owlbear.dynamic-fog/light";
 
 /* Whether each lamp should currently be EMITTING, and in whose format.
  *
@@ -222,15 +225,12 @@ export const FOG_LIGHT_KEY = "rodeo.owlbear.dynamic-fog/light";
  * It is also the one place that knows a lamp must stop emitting when its
  * floor is not the one being shown. The lamp is given its floor's height,
  * so planTokenVision already treats it exactly like a mini standing
- * there -- but only for Smoke. Dynamic Fog has no such switch, so for
- * that format the key is removed outright.
+ * there.
  */
-export function planLampEmission(cfg, items, { lightKey, wallKey, dpi,
+export function planLampEmission(cfg, items, { lightKey, wallKey,
                                                feetPerCell = 5 }) {
   const active = activeFloorSlot(cfg.layers);
   const { emit } = cfg.lighting;
-  const wantSmoke = cfg.fogSystem === "smoke" || cfg.fogSystem === "both";
-  const wantFog = cfg.fogSystem === "fog" || cfg.fogSystem === "both";
   const updates = [];
 
   for (const it of items) {
@@ -244,7 +244,7 @@ export function planLampEmission(cfg, items, { lightKey, wallKey, dpi,
     const set = {};
     const unset = [];
 
-    if (on && wantSmoke) {
+    if (on) {
       set[SMOKE_VISION_KEY] = true;
       set[SMOKE_VISION_KEYS.range] =
         String(Math.max(1, Math.round((spec.range || 1) * feetPerCell)));
@@ -257,18 +257,8 @@ export function planLampEmission(cfg, items, { lightKey, wallKey, dpi,
       unset.push(SMOKE_VISION_KEY, ...Object.values(SMOKE_VISION_KEYS));
     }
 
-    if (on && wantFog) {
-      set[FOG_LIGHT_KEY] = {
-        attenuationRadius: Math.max(1, (spec.range || 1) * dpi),
-        sourceRadius: 0,
-        falloff: 0.5,
-        innerAngle: 360,
-        outerAngle: 360,
-        lightType: "SECONDARY",
-      };
-    } else {
-      unset.push(FOG_LIGHT_KEY);
-    }
+    // Always stripped, never written. See STALE_FOG_LIGHT_KEY.
+    unset.push(STALE_FOG_LIGHT_KEY);
 
     /* Only report a lamp whose metadata would actually change. Every
      * update is a scene write echoed to every client, and this runs on

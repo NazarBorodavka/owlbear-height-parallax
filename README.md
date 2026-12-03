@@ -193,9 +193,9 @@ projector height — the panel recalculates the ceiling either way.
 
 **What you get:** layers named *Ground floor*, *Floor 1*, … at the
 derived heights, each enabled, each with its walls, its furniture
-sight-blockers, its **doors** and (optionally) its **lights** — all in
-the form the official Dynamic Fog extension reads, and all attached to
-the map so they travel with it.
+sight-blockers, its **doors** and (optionally) its **lamps** — all
+recorded in the save format, with the floor being shown built out as
+Smoke & Spectre vision lines.
 
 Doors matter: Dungeon Alchemist leaves a *gap* in the walls where a door
 goes and describes it separately, so without importing those every
@@ -346,11 +346,20 @@ item types — vision is supplied by an extension reading ordinary
 drawables, so walls and lamps are whatever a fog extension reads, and the
 two common ones read entirely different things.
 
-The import targets **Smoke & Spectre** by default, and the dropdown in
-the import section switches to Dynamic Fog or both. There is no neutral
-form to produce — the SDK exports `buildWall()`, but the host refuses to
-create that item type, so vision is whatever a fog extension reads and
-the two read entirely different things.
+**Everything goes through Smoke & Spectre** — fog of war, line of sight
+and the lamps. There is no setting.
+
+There used to be: Smoke, Dynamic Fog, or both. Producing both turned out
+to be worse than producing either. The two sets are separate items
+created in separate writes, so on load they appeared a frame or two apart
+and sat on the map out of step with each other, and a floor switch
+deleted and rebuilt twice as much. Two overlapping sets of wall markers
+on one map looked broken, because it was.
+
+Targeting Dynamic Fog instead would now be a replacement rather than a
+setting. The thing to resurrect for that is the geometry kept in the save
+format, which is deliberately format-neutral — a kind, a blocking flag
+and a flat list of coordinates.
 
 Smoke's format is not published, so it was not guessed at: it was read
 off vision lines Smoke itself created, using the panel's **Inspect
@@ -429,21 +438,20 @@ cells, an intensity and a colour (`ffFFEBBF`, a warm candle white, for
 most of them). The **Lighting** section does two separate things with
 them, and they are separate switches because they fail differently.
 
-**Lamps light the map** makes each lamp a real vision source. Under Smoke
-& Spectre it carries Smoke's own vision settings, read off a token Smoke
-had vision enabled for — every value a string, as Smoke writes them — so
-its light stops at the same vision lines sight does. Under Dynamic Fog it
-carries that extension's light instead.
+**Lamps light the map** makes each lamp a real Smoke & Spectre vision
+source, carrying Smoke's own vision settings — read off a token Smoke had
+vision enabled for, every value a string as Smoke writes them. Its light
+therefore stops at the same vision lines sight does.
 
 This is the part that was wrong at first. The lamps were given *Dynamic
 Fog's* light metadata while the walls were written in *Smoke's* format,
 and Dynamic Fog reads its own walls — of which there were none. The light
-poured through every wall, on every floor at once.
+poured through every wall, on every floor at once. A lamp imported by one
+of those builds still carries that key; it is stripped whenever the lamps
+are reconciled, and never written again.
 
-So lamps now get the same per-floor treatment the walls do: the floor
-being shown has its lamps in the scene and no other floor does. Switching
-a lamp off was not enough — under Dynamic Fog the marker has to stop
-existing, because that extension knows nothing about floors.
+Lamps also get the same per-floor treatment the walls do: the floor being
+shown has its lamps in the scene and no other floor does.
 
 **Flickering glow** is the atmospheric half, and it is this extension's
 own rather than a fog extension's. Each lamp gets an `EFFECT` item

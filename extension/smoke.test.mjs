@@ -87,7 +87,7 @@ test("the backup lives in this extension's namespace, not Smoke's", () => {
 /* ------------------------------------------------------------------ */
 import {
   activeFloorSlot, planWallPresence, geometryPoints, planLampEmission,
-  SMOKE_VISION_KEYS, FOG_LIGHT_KEY,
+  SMOKE_VISION_KEYS, STALE_FOG_LIGHT_KEY,
 } from "./smoke.mjs";
 
 const WALL_KEY = "com.candlewickstudio.heightlayers/importedWall";
@@ -291,7 +291,7 @@ test("a lamp emits in Smoke's format, every value a string", () => {
   for (const k of Object.values(SMOKE_VISION_KEYS)) {
     assert.equal(typeof u.set[k], "string", k);
   }
-  assert.ok(u.unset.includes(FOG_LIGHT_KEY),
+  assert.ok(u.unset.includes(STALE_FOG_LIGHT_KEY),
             "and not in the format that ignored the walls");
 });
 
@@ -311,22 +311,20 @@ test("switching emission off strips the keys back out", () => {
   assert.ok(u.unset.includes(SMOKE_VISION_KEY));
 });
 
-test("a Dynamic Fog table gets Dynamic Fog's light instead", () => {
-  const c = lit();
-  c.fogSystem = "fog";
-  const [u] = emission(c, [lamp("l", 2)]);
-  assert.equal(u.set[FOG_LIGHT_KEY].attenuationRadius, 600, "4 cells at dpi 150");
-  assert.equal(u.set[SMOKE_VISION_KEY], undefined);
-  assert.ok(u.unset.includes(SMOKE_VISION_KEY));
-});
+test("Dynamic Fog's light is stripped, never written", () => {
+  /* A lamp imported by an earlier build carries it, and leaving it there
+   * is the bug: Dynamic Fog reads Dynamic Fog's walls, of which this
+   * extension writes none, so the lamp lit the whole building through
+   * them. There is no setting that puts it back. */
+  const stale = lamp("old", 2, { [STALE_FOG_LIGHT_KEY]: { attenuationRadius: 600 } });
+  const [u] = emission(lit(), [stale]);
+  assert.ok(u.unset.includes(STALE_FOG_LIGHT_KEY));
+  assert.equal(JSON.stringify(u.set).includes("dynamic-fog"), false);
 
-test("a table running both gets both", () => {
-  const c = lit();
-  c.fogSystem = "both";
-  const [u] = emission(c, [lamp("l", 2)]);
-  assert.equal(u.set[SMOKE_VISION_KEY], true);
-  assert.ok(u.set[FOG_LIGHT_KEY]);
-  assert.deepEqual(u.unset, []);
+  // Including when emission is off, which is the state an old scene
+  // opens in.
+  const [off] = emission(building(), [stale]);
+  assert.ok(off.unset.includes(STALE_FOG_LIGHT_KEY));
 });
 
 test("a lamp already in the right state is not rewritten", () => {

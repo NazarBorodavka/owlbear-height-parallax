@@ -110,21 +110,26 @@ export const SCHEMA_VERSION = 1;
  */
 export const PROJECTOR_SOURCES = ["synced", "viewport", "manual"];
 
-/* Which fog extension the imported walls and doors are made for.
+/* THERE IS ONLY ONE WALL FORMAT, and it is Smoke & Spectre's.
  *
- * Owlbear has no native wall item an extension can create -- `addItems`
- * rejects type WALL outright -- so vision is whatever a fog extension
- * reads, and the two common ones read entirely different things:
+ * There used to be a choice of three -- Smoke, the official Dynamic Fog,
+ * or both -- because nothing in Owlbear is natively a wall: the SDK
+ * exports `buildWall()` but the host refuses the item type, so vision is
+ * whatever a fog extension reads, and the two read entirely different
+ * things.
  *
- *   "smoke"  Smoke & Spectre. A CURVE on the POINTER layer, invisible
- *            and locked, carrying com.battle-system.smoke/* flags. Read
- *            off items the extension itself created, since it is closed
- *            source with no published contract (HANDOFF 6.7).
- *   "fog"    The official Dynamic Fog. A PATH on the FOG layer is a
- *            wall; a LINE there with its door metadata is a door.
- *   "both"   For a table running both, or unsure which.
+ * Producing both turned out to be worse than producing either. The two
+ * sets are separate items created in separate writes, so on load they
+ * appear a frame or two apart and out of step with each other, and a
+ * floor switch deletes and rebuilds twice as much. Two overlapping sets
+ * of wall markers on one map looked broken, because it was.
+ *
+ * So the choice is gone and Smoke is the answer: fog of war, line of
+ * sight, and the lamps all go through it. If this ever needs to target
+ * Dynamic Fog instead, that is a replacement of one format with another,
+ * not a setting -- and the thing to resurrect is the geometry recorded in
+ * the save format, which is already format-neutral.
  */
-export const FOG_SYSTEMS = ["smoke", "fog", "both"];
 
 export function defaultLayer(i) {
   return {
@@ -164,7 +169,6 @@ export function defaultLayer(i) {
 export function defaultConfig() {
   return {
     version: SCHEMA_VERSION,
-    fogSystem: "smoke",
     /* Off by default: it moves items continuously and polls the
      * viewport to do it, which is the one thing HANDOFF 4.3 asks this
      * extension not to do unasked. */
@@ -337,8 +341,13 @@ function normaliseLayer(raw, i) {
 export function normaliseConfig(raw) {
   const d = defaultConfig();
   if (!raw || typeof raw !== "object") return d;
-  const { version, projector, layers, fogSystem, parallax,
-          windowsFromOpenPortals, buildingFog, lighting, ...rest } = raw;
+  const { version, projector, layers, parallax,
+          windowsFromOpenPortals, buildingFog, lighting,
+          // Dropped: there is only one wall format now. Pulled out of
+          // `rest` rather than preserved, so an old scene's setting does
+          // not come back the next time this config is written.
+          fogSystem,
+          ...rest } = raw;
   const p = (projector && typeof projector === "object") ? projector : {};
   const { source, useTrackerExtensionRect, manualRect, heightCm, cellMm,
           ...prest } = p;
@@ -365,7 +374,6 @@ export function normaliseConfig(raw) {
     // claim to have migrated it.
     version: num(version) !== null && version > SCHEMA_VERSION
       ? version : SCHEMA_VERSION,
-    fogSystem: FOG_SYSTEMS.includes(fogSystem) ? fogSystem : d.fogSystem,
     parallax: bool(parallax, d.parallax),
     windowsFromOpenPortals: bool(windowsFromOpenPortals, d.windowsFromOpenPortals),
     buildingFog: bool(buildingFog, d.buildingFog),
