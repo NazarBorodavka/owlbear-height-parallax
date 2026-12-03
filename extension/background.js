@@ -222,9 +222,15 @@ async function apply() {
         }
       }
       shown = next;
+      /* Lamps, not effects: one lamp whose pool is split across four
+       * tiles is still one lamp, and "drawing 4 glows" for it would be
+       * a number about the implementation rather than about the map. */
+      const glows = plan.filter((g) => g.kind === "glow");
       report({
         ok: true,
-        count: shown.size - (ambient ? 1 : 0),
+        count: new Set(glows.map((g) => g.lamp)).size,
+        tiles: glows.length,
+        dropped: glows.reduce((n, g) => n + (g.dropped || 0), 0),
         ambient: !!ambient,
         /* So the panel can tell the difference between "the lamps are
          * off" and "the lamps are waiting for somebody to look at them",

@@ -1553,11 +1553,12 @@ function renderLighting() {
        * silently drop a wall the GM can see on the map. */
       const capNote = document.createElement("p");
       capNote.className = "note";
-      capNote.textContent = `Up to ${MAX_OCCLUDERS} wall segments shadow one `
-        + `lamp, nearest first. A Dungeon Alchemist floor has around sixteen `
-        + `altogether, so nothing is normally left out - which was not true `
-        + `when the limit was twelve, and was why a window across the room `
-        + `let light through.`;
+      capNote.textContent = `A shader holds ${MAX_OCCLUDERS} wall segments, `
+        + `which is not a limit on the map: a wall already in another's `
+        + `shadow is dropped without changing anything, so a crowded room `
+        + `leaves FEWER walls that can matter, not more. What is left over `
+        + `after that is split across tiles. The line above says when a `
+        + `wall really did have to be left out.`;
       body.append(capNote);
     }
 
@@ -1637,7 +1638,13 @@ function renderLighting() {
           : "Nothing is lit yet: no token with vision can see any of this "
             + "floor's lamps."
         : `Drawing ${glowState.count} glow${glowState.count === 1 ? "" : "s"}`
-          + `${glowState.ambient ? " over the dimmed floor." : "."}`;
+          + `${glowState.ambient ? " over the dimmed floor" : ""}`
+          + `${glowState.tiles > glowState.count
+              ? `, split across ${glowState.tiles} tiles so no wall is left `
+                + `out of the shadows` : ""}.`
+          + `${glowState.dropped
+              ? ` ${glowState.dropped} wall segment(s) were still too many `
+                + `to shadow with - a shadow may be missing.` : ""}`;
     body.append(st);
   }
 

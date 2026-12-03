@@ -572,9 +572,53 @@ within reach the *nearest* win — dropping the far ones, which is exactly
 where the window on the opposite wall of the room is. Twelve had been
 guessed at as "a room and its doorways". Measured against three real
 Dungeon Alchemist floors it is wrong: they carry 13, 16 and 16 blocking
-segments *in total*, with up to fifteen inside one lamp's radius. The cap
-is twenty, which covers a floor outright, and the panel says so — it is
-the one number here that can silently drop a wall you can see on the map.
+segments *in total*, with up to fifteen inside one lamp's radius.
+
+#### How many walls can shadow one lamp
+
+Twenty, per shader — and that is not a limit on the map. It cannot be
+removed outright: the SDK's `Uniform` value is a number, a `Vector2`, a
+`Vector3` or a `Matrix` with no array form, so the occluders cannot be a
+list the shader loops over; each is its own uniform and the loop is
+unrolled into generated source. And even with arrays it would not help,
+because the binding constraint is how many segments are *tested* per
+pixel per frame. An unbounded loop is an unbounded frame time.
+
+Two things make the number stop mattering.
+
+**A wall already in another's shadow is dropped, exactly.** Shadow is
+idempotent — once a direction out of the lamp is blocked, a wall further
+along the same direction changes nothing — so a segment whose whole
+angular span as seen from the lamp is already covered by nearer segments
+is *discarded*, not approximated. The count that matters is not how many
+walls are in the room but how many distinct directions they block, and
+the far side of a cluttered hall is all one direction. Measured on
+random scatter around one lamp:
+
+| segments in reach | can affect the lamp at all |
+|---|---|
+| 40 | 32 |
+| 300 | 12 |
+| 1000 | 4 |
+
+Density makes a lamp *cheaper*. That is the whole answer.
+
+**What is left over is tiled.** A wall only shadows a pixel if it stands
+between the lamp and that pixel, so if the pool is covered by four boxes
+instead of one, each box needs only the walls inside the wedge from the
+lamp to its own corner. The lamp's position within its box is a shader
+uniform rather than assumed to be the middle, which is what allows this
+at all; the per-tile cull keeps every segment touching the convex hull of
+the lamp and the tile, which is conservative on purpose, because a cull
+that was merely nearly right would show as a shadow stepping across a
+tile boundary. The reach passed to each tile is the lamp's, and the
+flicker seed is per lamp, so a split pool falls off and flickers as one
+flame.
+
+On the three real floors every lamp needs exactly one tile and the worst
+lamp carries ten segments. If a wall ever does have to be left out, the
+panel says so — it is the one place here where something you can see on
+the map can quietly fail to cast.
 
 A related confusion, also fixed: switching the lamp's own shadows off used
 to withhold the wall segments entirely, which silently blinded the

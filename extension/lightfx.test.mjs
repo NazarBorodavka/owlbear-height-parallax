@@ -13,8 +13,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   parseLightColour, lightBrightness, lightRadius, seedFrom,
-  geometrySegments, occludersFor, glowFor, planGlows, diffGlows,
-  GLOW_SKSL, MAX_OCCLUDERS, MAX_VIEWERS, viewersFor, poolIsSeen,
+  geometrySegments, occludersFor, glowsFor, planGlows, diffGlows,
+  GLOW_SKSL, MAX_OCCLUDERS, MAX_VIEWERS, MAX_TILE_DEPTH,
+  viewersFor, poolIsSeen, segmentsInReach, segmentsForTile, tilesFor,
+  pruneShadowed,
   AMBIENT_SKSL, AMBIENT_BLEND, GLOW_BLEND, ambientColour, planAmbient,
 } from "./lightfx.mjs";
 import { LIGHT_KEY, defaultConfig, normaliseConfig } from "./config.mjs";
@@ -39,6 +41,14 @@ const lamp = (over = {}) => ({
 const SEER = { x: 1100, y: 800 };
 const seen = (over = {}) => ({ lighting: lighting(), dpi: 150, segments: [],
                                viewers: [SEER], ...over });
+
+/* A lamp's pool normally needs one box; `one` is that box. Where a test
+ * is about the tiling itself it calls glowsFor directly. */
+const one = (marker, opts) => {
+  const all = glowsFor(marker, opts);
+  assert.ok(all.length <= 1, `expected a single tile, got ${all.length}`);
+  return all[0] || null;
+};
 
 test("a Universal VTT colour is read at either width", () => {
   // Dungeon Alchemist writes AARRGGBB; other tools write RRGGBB. Reading
@@ -123,7 +133,7 @@ test("the cap is big enough for a real floor, which is the point", () => {
 });
 
 test("the glow is a box with the lamp at its middle", () => {
-  const g = glowFor(lamp(), seen());
+  const g = one(lamp(), seen());
   // A standalone effect draws a rectangle from its position, so the
   // position is the corner and the lamp is half a width in.
   assert.equal(g.width, 1200);
@@ -134,20 +144,20 @@ test("the glow is a box with the lamp at its middle", () => {
 
 test("a lamp with no usable position gets no glow", () => {
   const opts = seen();
-  assert.equal(glowFor(null, opts), null);
-  assert.equal(glowFor({ id: "x" }, opts), null);
-  assert.equal(glowFor({ id: "x", position: { x: NaN, y: 0 } }, opts), null);
+  assert.equal(one(null, opts), null);
+  assert.equal(one({ id: "x" }, opts), null);
+  assert.equal(one({ id: "x", position: { x: NaN, y: 0 } }, opts), null);
 });
 
 test("the file's colour is used, and a scene tint overrides it", () => {
   const tintOf = (g) => g.uniforms.find((u) => u.name === "tint").value;
-  const own = tintOf(glowFor(lamp(), seen()));
+  const own = tintOf(one(lamp(), seen()));
   assert.ok(own.z < own.x, "the file's candle white is warm");
-  const forced = tintOf(glowFor(lamp(),
+  const forced = tintOf(one(lamp(),
     seen({ lighting: lighting({ tint: "#0000ff" }) })));
   assert.deepEqual(forced, { x: 0, y: 0, z: 1 });
   // A lamp the file gave no colour still lights, warmly.
-  const none = tintOf(glowFor(lamp({ color: null }), seen()));
+  const none = tintOf(one(lamp({ color: null }), seen()));
   assert.ok(none.x > none.z);
 });
 
@@ -156,7 +166,7 @@ test("switching shadows off stops the lamp casting, not the walls existing", () 
    * test for whether anyone can see the pixel. Switching the first off
    * used to withhold the walls, which silently blinded the second. */
   const segs = [[{ x: 1000, y: 0 }, { x: 1000, y: 2000 }]];
-  const u = (sh, name) => glowFor(lamp(),
+  const u = (sh, name) => one(lamp(),
     seen({ lighting: lighting({ shadows: sh }), segments: segs }))
     .uniforms.find((x) => x.name === name).value;
   assert.equal(u(true, "segCount"), 1);
@@ -175,7 +185,7 @@ test("switching shadows off stops the lamp casting, not the walls existing", () 
 test("the shader declares exactly the uniforms a glow passes", () => {
   const declared = new Set(
     [...GLOW_SKSL.matchAll(/uniform\s+\w+\s+(\w+)\s*;/g)].map((m) => m[1]));
-  const passed = new Set(glowFor(lamp(), seen()).uniforms.map((u) => u.name));
+  const passed = new Set(one(lamp(), seen()).uniforms.map((u) => u.name));
 
   // `size` and `time` are the host's: declared, never passed. They are
   // also the whole reason an animated effect is possible.
@@ -189,7 +199,7 @@ test("every occluder slot is filled, used or not", () => {
   // The shader's loop is unrolled over all MAX_OCCLUDERS slots because
   // uniforms cannot be indexed, so a slot left unpassed is an unset
   // uniform in a shader that still reads it.
-  const g = glowFor(lamp(), seen());
+  const g = one(lamp(), seen());
   for (let i = 0; i < MAX_OCCLUDERS; i++) {
     for (const n of [`segA${i}`, `segB${i}`]) {
       const u = g.uniforms.find((x) => x.name === n);
@@ -352,9 +362,9 @@ test("a lamp nobody can see is not drawn at all", () => {
   // Not drawn and masked to nothing -- not drawn. An unexplored building
   // costs no shader time, which is what makes the per-pixel masking
   // affordable in the rooms that are lit.
-  assert.equal(glowFor(lamp(), seen({ viewers: [] })), null);
+  assert.equal(one(lamp(), seen({ viewers: [] })), null);
   // A wall right across the lamp, with the only viewer behind it.
-  assert.equal(glowFor(lamp(), seen({
+  assert.equal(one(lamp(), seen({
     viewers: [{ x: 1000, y: 3000 }],
     segments: [[{ x: -5000, y: 1500 }, { x: 5000, y: 1500 }]],
   })), null, "a wall between them is a lamp nobody can see");
@@ -365,7 +375,7 @@ test("distance is not a reason to go out", () => {
    * the dark; a lit area is visible from any distance as long as nothing
    * stands in the way. Reading the range meant a lamp two rooms down a
    * clear corridor went out, which is not how seeing a light works. */
-  assert.ok(glowFor(lamp(), seen({ viewers: [{ x: 90000, y: 800 }] })),
+  assert.ok(one(lamp(), seen({ viewers: [{ x: 90000, y: 800 }] })),
             "a viewer right across the map still sees it");
   assert.equal(viewersFor({ x: 0, y: 0 }, 100,
     [{ x: 1e6, y: 0 }]).length, 1, "and is kept, not filtered out");
@@ -387,7 +397,7 @@ test("a pool is seen if ANY of it is, not only its centre", () => {
 });
 
 test("switching the rule off lights every lamp again", () => {
-  const g = glowFor(lamp(), seen({
+  const g = one(lamp(), seen({
     lighting: lighting({ seenOnly: false }), viewers: [],
   }));
   assert.ok(g, "no viewer is needed");
@@ -411,7 +421,7 @@ test("a whole party fits, and every slot is passed", () => {
   assert.equal(viewersFor({ x: 1000, y: 800 }, 600, many).length, MAX_VIEWERS);
   // Every slot is still passed, used or not, or the shader reads an
   // unset uniform and the lamp silently goes black.
-  const g = glowFor(lamp(), seen({ viewers: many }));
+  const g = one(lamp(), seen({ viewers: many }));
   for (let i = 0; i < MAX_VIEWERS; i++) {
     assert.ok(g.uniforms.find((u) => u.name === `viewer${i}`), `viewer${i}`);
   }
@@ -498,6 +508,206 @@ test("the shader still declares exactly what a glow passes, viewers included", (
   const declared = new Set(
     [...GLOW_SKSL.matchAll(/uniform\s+\w+\s+(\w+)\s*;/g)].map((m) => m[1]));
   declared.delete("size"); declared.delete("time");
-  const passed = new Set(glowFor(lamp(), seen()).uniforms.map((u) => u.name));
+  const passed = new Set(one(lamp(), seen()).uniforms.map((u) => u.name));
   assert.deepEqual([...declared].sort(), [...passed].sort());
+});
+
+/* ------------------------------------------------------------------ */
+/* Tiling: why the occluder cap stops being a limit                    */
+/* ------------------------------------------------------------------ */
+/* The cap cannot be removed. The SDK's Uniform value is a number, a
+ * Vector2, a Vector3 or a Matrix -- no array form -- so the occluders
+ * cannot be a list the shader loops over, and even if they could, the
+ * binding constraint is how many are TESTED per pixel per frame, not how
+ * many can be passed.
+ *
+ * What can be done is to stop one shader carrying every wall in the
+ * room. A wall only shadows a pixel if it stands between the lamp and
+ * that pixel, so a pool covered by four boxes needs only a quarter of
+ * the walls in each. */
+
+const ring = (n, r0 = 300, r1 = 420, cx = 1000, cy = 800) =>
+  Array.from({ length: n }, (_, i) => {
+    const a = (i / n) * Math.PI * 2;
+    return [{ x: cx + Math.cos(a) * r0, y: cy + Math.sin(a) * r0 },
+            { x: cx + Math.cos(a) * r1, y: cy + Math.sin(a) * r1 }];
+  });
+
+test("a lamp with few walls round it is still one box", () => {
+  // The common case must not pay for the uncommon one.
+  const g = glowsFor(lamp(), seen({ segments: ring(6) }));
+  assert.equal(g.length, 1);
+  assert.equal(g[0].of, "lamp-1", "and keeps the plain key");
+});
+
+test("a lamp with more walls than a shader holds is split, losing none", () => {
+  const g = glowsFor(lamp(), seen({ segments: ring(40) }));
+  assert.ok(g.length > 1, `expected tiles, got ${g.length}`);
+  assert.equal(g.reduce((n, t) => n + t.dropped, 0), 0, "nothing dropped");
+  for (const t of g) {
+    const n = t.uniforms.find((u) => u.name === "segCount").value;
+    assert.ok(n <= MAX_OCCLUDERS, `a tile carries ${n}`);
+  }
+  // Tiles are keyed separately, so each is added and updated on its own.
+  assert.equal(new Set(g.map((t) => t.of)).size, g.length);
+  assert.ok(g.every((t) => t.lamp === "lamp-1"), "but all report one lamp");
+});
+
+test("the tiles cover the pool exactly once", () => {
+  // A gap would be an unlit wedge; an overlap would be double-bright,
+  // since each tile SCREENs its own contribution onto the floor.
+  const g = glowsFor(lamp(), seen({ segments: ring(40) }));
+  const area = g.reduce((n, t) => n + t.width * t.height, 0);
+  assert.equal(area, 1200 * 1200, "the whole box, no more and no less");
+  const xs = new Set(g.map((t) => t.position.x));
+  const ys = new Set(g.map((t) => t.position.y));
+  assert.equal(xs.size * ys.size, g.length, "a clean grid");
+});
+
+test("every tile knows where the flame is relative to itself", () => {
+  /* The uniform that makes tiling possible at all. It used to be
+   * size*0.5 -- the middle of the box -- which forced one box per lamp
+   * and therefore forced every wall in the room into one shader. */
+  const g = glowsFor(lamp(), seen({ segments: ring(40) }));
+  for (const t of g) {
+    const l = t.uniforms.find((u) => u.name === "lamp").value;
+    assert.equal(t.position.x + l.x, 1000, JSON.stringify(t.position));
+    assert.equal(t.position.y + l.y, 800);
+    // The reach is the LAMP's, not the tile's: the falloff has to be
+    // continuous across a boundary.
+    assert.equal(t.uniforms.find((u) => u.name === "reach").value, 600);
+  }
+  assert.match(GLOW_SKSL, /vec2 c = lamp;/);
+  assert.match(GLOW_SKSL, /float R = reach;/);
+});
+
+test("a split pool flickers as one flame", () => {
+  // Seeded per lamp, not per tile, or the halves of one pool would
+  // breathe out of step and the seam would show.
+  const g = glowsFor(lamp(), seen({ segments: ring(40) }));
+  const seeds = new Set(g.map((t) =>
+    t.uniforms.find((u) => u.name === "seed").value));
+  assert.equal(seeds.size, 1);
+});
+
+test("viewers are moved into each tile's own coordinates", () => {
+  const g = glowsFor(lamp(), seen({ segments: ring(40) }));
+  for (const t of g) {
+    const v = t.uniforms.find((u) => u.name === "viewer0").value;
+    assert.equal(t.position.x + v.x, SEER.x, JSON.stringify(t.position));
+    assert.equal(t.position.y + v.y, SEER.y);
+  }
+});
+
+test("a tile keeps every wall that could shadow it, and no more", () => {
+  /* Conservative on purpose. A cull that was merely nearly right would
+   * show as a shadow stepping across a tile boundary. */
+  const lampAt = { x: 0, y: 0 };
+  const tile = { x: 100, y: 100, width: 100, height: 100 };
+  // Between the lamp and the tile.
+  const between = [{ x: 50, y: 50 }, { x: 60, y: 60 }];
+  // Off to one side, outside the wedge entirely.
+  const aside = [{ x: 150, y: 50 }, { x: 150, y: 60 }];
+  const kept = segmentsForTile(lampAt, tile, [between, aside], 0);
+  assert.equal(kept.length, 1);
+  assert.deepEqual(kept[0], between);
+});
+
+test("subdivision stops rather than running away", () => {
+  /* A lamp standing in a forest of furniture occluders would otherwise
+   * split forever. At the floor of the recursion the nearest win, which
+   * is the old behaviour -- and the count is reported, because a dropped
+   * wall is a shadow that should be there and is not. */
+  const dense = ring(400, 10, 600);
+  const tiles = tilesFor({ x: 1000, y: 800 },
+    { x: 400, y: 200, width: 1200, height: 1200 }, dense);
+  assert.ok(tiles.length <= 4 ** MAX_TILE_DEPTH, `${tiles.length} tiles`);
+  assert.ok(tiles.some((t) => t.dropped > 0), "and says so when it gives up");
+
+  const g = glowsFor(lamp(), seen({ segments: dense }));
+  assert.ok(g.every((t) =>
+    t.uniforms.find((u) => u.name === "segCount").value <= MAX_OCCLUDERS),
+    "the per-pixel cost is bounded whatever the map does");
+});
+
+test("segmentsInReach is uncapped, because the cap belongs to a tile", () => {
+  const many = ring(40);
+  assert.equal(segmentsInReach({ x: 1000, y: 800 }, 600, many).length, 40);
+  // ...and is still a reach filter: a wall across the map is not in it.
+  assert.equal(segmentsInReach({ x: 1000, y: 800 }, 600,
+    [[{ x: 90000, y: 0 }, { x: 90000, y: 10 }]]).length, 0);
+});
+
+/* ------------------------------------------------------------------ */
+/* Why a crowded room is cheap                                         */
+/* ------------------------------------------------------------------ */
+/* The question that prompted this: twenty walls is fine for a test map,
+ * but what about a big one, and is there no way to do it without a limit?
+ *
+ * The limit cannot go -- no array uniforms, and per-pixel work has to be
+ * bounded whatever the map does. But it stops mattering, because the
+ * number of walls that can AFFECT a lamp is not the number in the room,
+ * it is the number of distinct directions out of the lamp they block.
+ * Shadow is idempotent: once a direction is blocked, a wall further
+ * along it changes nothing. */
+
+test("a wall already in another's shadow is dropped, exactly", () => {
+  const lampAt = { x: 0, y: 0 };
+  const near = [{ x: 100, y: -100 }, { x: 100, y: 100 }];
+  // Directly behind it, subtending a narrower angle: it can never cast.
+  const behind = [{ x: 400, y: -50 }, { x: 400, y: 50 }];
+  assert.deepEqual(pruneShadowed(lampAt, [near, behind]), [near]);
+  // Nearest first, whichever order they arrive in.
+  assert.deepEqual(pruneShadowed(lampAt, [behind, near]), [near]);
+});
+
+test("a wall off to one side is kept, however far away", () => {
+  const lampAt = { x: 0, y: 0 };
+  const near = [{ x: 100, y: -100 }, { x: 100, y: 100 }];
+  const aside = [{ x: -400, y: -50 }, { x: -400, y: 50 }];   // behind us
+  assert.equal(pruneShadowed(lampAt, [near, aside]).length, 2);
+});
+
+test("a span across the back of the circle is not mistaken for a wide one", () => {
+  /* atan2 wraps at the back, so a wall straddling it reads as spanning
+   * almost the whole circle unless that is handled -- and a wall that
+   * appears to block every direction would prune the entire room. */
+  const lampAt = { x: 0, y: 0 };
+  const straddle = [{ x: -100, y: -10 }, { x: -100, y: 10 }];
+  const elsewhere = [{ x: 100, y: -10 }, { x: 100, y: 10 }];
+  assert.equal(pruneShadowed(lampAt, [straddle, elsewhere]).length, 2,
+               "one behind must not swallow one in front");
+});
+
+test("density makes a lamp CHEAPER, which is the whole answer", () => {
+  /* Not a performance micro-benchmark -- a statement about the geometry.
+   * A thousand segments scattered round a lamp block only a handful of
+   * distinct directions, because they are all behind each other. */
+  let seed = 1;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const scatter = (n) => Array.from({ length: n }, () => {
+    const a = rnd() * Math.PI * 2, r = rnd() * 1400;
+    const x = 2000 + Math.cos(a) * r, y = 2000 + Math.sin(a) * r;
+    return [{ x, y }, { x: x + rnd() * 120 - 60, y: y + rnd() * 120 - 60 }];
+  });
+  const at = { x: 2000, y: 2000 };
+  const mattering = (n) => pruneShadowed(at, scatter(n)).length;
+  const dense = mattering(1000);
+  assert.ok(dense <= MAX_OCCLUDERS,
+            `1000 segments left ${dense} that can matter`);
+  // And a lamp in that mess needs no tiling and drops nothing.
+  const g = glowsFor(lamp(), seen({
+    viewers: [], lighting: lighting({ seenOnly: false }),
+    segments: scatter(1000).map(([a, b]) => [
+      { x: a.x - 1000, y: a.y - 1200 }, { x: b.x - 1000, y: b.y - 1200 }]),
+  }));
+  assert.equal(g.reduce((n, t) => n + t.dropped, 0), 0);
+  assert.ok(g.every((t) =>
+    t.uniforms.find((u) => u.name === "segCount").value <= MAX_OCCLUDERS));
+});
+
+test("pruning does not change what a sparse room looks like", () => {
+  // The cull is exact, so a room with room to spare is untouched by it.
+  const sparse = ring(8);
+  assert.equal(pruneShadowed({ x: 1000, y: 800 }, sparse).length, 8);
 });

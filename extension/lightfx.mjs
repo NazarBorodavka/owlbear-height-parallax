@@ -250,6 +250,184 @@ function distToSegment(p, a, b) {
   return Math.hypot(dx, dy);
 }
 
+/* ------------------------------------------------------------------ */
+/* Tiling: why the occluder cap stops mattering                        */
+/* ------------------------------------------------------------------ */
+/* THE CAP IS NOT A LIMIT ON THE MAP, and it is no longer really a limit
+ * on the room either.
+ *
+ * It cannot be removed outright. The SDK's Uniform value is a number, a
+ * Vector2, a Vector3 or a Matrix -- there is no array form -- so the
+ * occluders cannot be a list the shader loops over; each one is its own
+ * uniform and the loop is unrolled into generated source. And even if
+ * arrays existed it would not help, because the binding constraint is
+ * not how many segments can be PASSED but how many can be TESTED per
+ * pixel per frame. An unbounded loop is an unbounded frame time.
+ *
+ * What can be done is to stop one shader having to carry every wall in
+ * the room. A wall can only shadow a pixel if it stands between the lamp
+ * and that pixel -- so if the pool is covered by four boxes instead of
+ * one, each box only needs the walls inside the wedge from the lamp to
+ * its own corner of the light. Four tiles, a quarter of the wedge each,
+ * roughly a quarter of the walls. Sixteen tiles, a sixteenth.
+ *
+ * So a lamp with more walls in reach than one shader can hold is split
+ * until each piece fits. The per-pixel cost stays at the cap whatever
+ * the map does, the total shaded area is unchanged (the tiles tile the
+ * same disc), and the only price is more local items -- which are free
+ * of the scene file and cheap to build.
+ *
+ * The cull per tile is CONSERVATIVE: a segment is kept if it touches the
+ * convex hull of the lamp and the tile, which is every segment that
+ * could possibly block a ray between them. That matters for more than
+ * correctness -- a cull that was merely nearly right would show as a
+ * shadow stepping across a tile boundary.
+ */
+export const MAX_TILE_DEPTH = 2;        // 1, 4 or 16 tiles
+
+/* Does this segment cross that one? The same arithmetic as the shader's
+ * `crosses`, used here to decide what the shader needs to be told. */
+function segmentsCross(a, b, p, q) {
+  const rx = b.x - a.x, ry = b.y - a.y;
+  const sx = q.x - p.x, sy = q.y - p.y;
+  const denom = rx * sy - ry * sx;
+  if (Math.abs(denom) < 1e-9) return false;
+  const dx = p.x - a.x, dy = p.y - a.y;
+  const t = (dx * sy - dy * sx) / denom;
+  const u = (dx * ry - dy * rx) / denom;
+  return t > 0 && t < 1 && u > 0 && u < 1;
+}
+
+/* The convex hull of a point and a rectangle: four or five vertices,
+ * counter-clockwise. Monotone chain, which is more machinery than five
+ * points need but is the version that cannot be got subtly wrong. */
+function hullOf(points) {
+  const pts = [...points].sort((p, q) => p.x - q.x || p.y - q.y);
+  const cross = (o, a, b) =>
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const half = (list) => {
+    const out = [];
+    for (const p of list) {
+      while (out.length >= 2
+             && cross(out[out.length - 2], out[out.length - 1], p) <= 0) out.pop();
+      out.push(p);
+    }
+    return out;
+  };
+  const lower = half(pts);
+  const upper = half([...pts].reverse());
+  return lower.slice(0, -1).concat(upper.slice(0, -1));
+}
+
+const pointInHull = (p, hull) => hull.every((v, i) => {
+  const w = hull[(i + 1) % hull.length];
+  return (w.x - v.x) * (p.y - v.y) - (w.y - v.y) * (p.x - v.x) >= -1e-9;
+});
+
+/* Every segment that could block a ray from the lamp to any point in the
+ * tile. Kept deliberately generous: the tile is grown by a margin first,
+ * because the penumbra traces its outer rays slightly to the side of the
+ * line it is shading. */
+export function segmentsForTile(lamp, tile, segments, margin = 0) {
+  const m = margin;
+  const corners = [
+    { x: tile.x - m, y: tile.y - m },
+    { x: tile.x + tile.width + m, y: tile.y - m },
+    { x: tile.x + tile.width + m, y: tile.y + tile.height + m },
+    { x: tile.x - m, y: tile.y + tile.height + m },
+  ];
+  const hull = hullOf([lamp, ...corners]);
+  return segments.filter(([a, b]) =>
+    pointInHull(a, hull) || pointInHull(b, hull)
+    || hull.some((v, i) =>
+         segmentsCross(a, b, v, hull[(i + 1) % hull.length])));
+}
+
+/* DROP THE WALLS THAT ARE ALREADY IN SHADOW.
+ *
+ * The exact cull, and the one that does most of the work. Shadow is
+ * idempotent: once a direction out of the lamp is blocked, another wall
+ * further along the same direction changes nothing. So a segment whose
+ * whole angular span, seen from the lamp, is already covered by nearer
+ * segments can be discarded with no error at all -- not approximated,
+ * discarded.
+ *
+ * That is what makes a crowded room cheap rather than merely tiled. The
+ * number of walls that can MATTER to a lamp is not the number in the
+ * room, it is the number of distinct directions they block, and the far
+ * side of a cluttered hall is all one direction.
+ *
+ * Nearest first, because a nearer wall is the one that does the
+ * blocking. Angles wrap, so a span crossing the back of the circle is
+ * split in two before being compared.
+ */
+export function pruneShadowed(lamp, segments) {
+  const spans = [];
+  for (const [a, b] of segments) {
+    const a0 = Math.atan2(a.y - lamp.y, a.x - lamp.x);
+    const a1 = Math.atan2(b.y - lamp.y, b.x - lamp.x);
+    let lo = Math.min(a0, a1), hi = Math.max(a0, a1);
+    // A span wider than half a turn is the short way round the back.
+    if (hi - lo > Math.PI) { const t = lo; lo = hi; hi = t + Math.PI * 2; }
+    spans.push({ seg: [a, b], lo, hi, d: distToSegment(lamp, a, b) });
+  }
+  spans.sort((p, q) => p.d - q.d);
+
+  const covered = [];                       // merged, sorted, in [-PI, 3PI)
+  const inside = (lo, hi) =>
+    covered.some((c) => c.lo <= lo + 1e-9 && c.hi >= hi - 1e-9);
+  const add = (lo, hi) => {
+    covered.push({ lo, hi });
+    covered.sort((p, q) => p.lo - q.lo);
+    const merged = [];
+    for (const c of covered) {
+      const last = merged[merged.length - 1];
+      if (last && c.lo <= last.hi + 1e-9) last.hi = Math.max(last.hi, c.hi);
+      else merged.push({ ...c });
+    }
+    covered.length = 0;
+    covered.push(...merged);
+  };
+
+  const kept = [];
+  for (const s of spans) {
+    /* Compared in both windings, because the merged set lives on a line
+     * and the angles live on a circle: a span at -3.1 and a covering
+     * span at +3.1 are neighbours that the numbers do not show. */
+    if (inside(s.lo, s.hi)
+        || inside(s.lo + Math.PI * 2, s.hi + Math.PI * 2)) continue;
+    kept.push(s.seg);
+    add(s.lo, s.hi);
+    add(s.lo + Math.PI * 2, s.hi + Math.PI * 2);
+  }
+  return kept;
+}
+
+/* Split the lamp's box until every piece carries a workable number of
+ * walls. Returns [{ rect, segments }].
+ *
+ * Depth-limited rather than recursive-until-it-fits: a lamp standing in
+ * a forest of furniture occluders could otherwise subdivide forever. At
+ * the floor of the recursion the nearest `max` win, which is the old
+ * behaviour and the only case where a wall is still dropped -- and the
+ * caller is told, because a dropped wall is a shadow that should be
+ * there and is not. */
+export function tilesFor(lamp, box, segments, max = MAX_OCCLUDERS,
+                         depth = MAX_TILE_DEPTH, margin = 0) {
+  const here = pruneShadowed(lamp, segmentsForTile(lamp, box, segments, margin));
+  if (here.length <= max || depth <= 0) {
+    return [{ rect: box, segments: here, dropped: Math.max(0, here.length - max) }];
+  }
+  const hw = box.width / 2, hh = box.height / 2;
+  const out = [];
+  for (const [ox, oy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+    out.push(...tilesFor(lamp, {
+      x: box.x + ox * hw, y: box.y + oy * hh, width: hw, height: hh,
+    }, here, max, depth - 1, margin));
+  }
+  return out;
+}
+
 /* The segments that can shadow a glow at `centre` of radius `radius`,
  * nearest first, in the glow box's own coordinates.
  *
@@ -257,7 +435,9 @@ function distToSegment(p, a, b) {
  * shader works in: an EFFECT's shader is handed coordinates from 0 to
  * `size`, so handing it scene coordinates would mean passing the box's
  * origin too and subtracting it per pixel, for nothing. */
-export function occludersFor(centre, radius, segments, max = MAX_OCCLUDERS) {
+/* In scene coordinates, nearest first, and UNCAPPED -- the cap belongs
+ * to a tile, not to a lamp. */
+export function segmentsInReach(centre, radius, segments) {
   const near = [];
   for (const [a, b] of segments) {
     const d = distToSegment(centre, a, b);
@@ -265,11 +445,26 @@ export function occludersFor(centre, radius, segments, max = MAX_OCCLUDERS) {
     near.push({ d, a, b });
   }
   near.sort((x, y) => x.d - y.d);
-  const ox = centre.x - radius, oy = centre.y - radius;
-  return near.slice(0, max).map(({ a, b }) => [
-    { x: a.x - ox, y: a.y - oy },
-    { x: b.x - ox, y: b.y - oy },
-  ]);
+  return near.map(({ a, b }) => [a, b]);
+}
+
+/* Into one box's own coordinates, nearest the lamp first, capped. Only
+ * at the floor of the tiling recursion does the cap actually discard
+ * anything. */
+function localise(segments, origin, centre, max) {
+  return [...segments]
+    .sort((p, q) => distToSegment(centre, p[0], p[1])
+                  - distToSegment(centre, q[0], q[1]))
+    .slice(0, max)
+    .map(([a, b]) => [
+      { x: a.x - origin.x, y: a.y - origin.y },
+      { x: b.x - origin.x, y: b.y - origin.y },
+    ]);
+}
+
+export function occludersFor(centre, radius, segments, max = MAX_OCCLUDERS) {
+  return localise(segmentsInReach(centre, radius, segments),
+                  { x: centre.x - radius, y: centre.y - radius }, centre, max);
 }
 
 /* ------------------------------------------------------------------ */
@@ -293,6 +488,8 @@ function uniformBlock() {
 uniform vec2 size;
 uniform float time;
 
+uniform vec2 lamp;
+uniform float reach;
 uniform vec3 tint;
 uniform float brightness;
 uniform float flicker;
@@ -368,8 +565,18 @@ float wobble(float t) {
 
 const MAIN = `
 half4 main(float2 coord) {
-  vec2 c = size * 0.5;
-  float R = min(c.x, c.y);
+  /* WHERE THE FLAME IS, as a uniform rather than the middle of the box.
+   *
+   * It used to be size*0.5, with the reach taken from the box's own
+   * half-width, which forced one effect per lamp -- and therefore forced
+   * every wall that could shadow any part of the pool into one shader,
+   * which is what the occluder cap was rationing. Letting the lamp sit
+   * anywhere relative to its box means a pool can be covered by SEVERAL
+   * boxes, each carrying only the walls that can shadow its own corner
+   * of the light, and the cap stops being a budget for the room and
+   * becomes a budget per tile. See tilesFor. */
+  vec2 c = lamp;
+  float R = reach;
   vec2 v = coord - c;
   float dist = length(v);
   float d = dist / max(R, 1.0);
@@ -560,81 +767,116 @@ export function poolIsSeen(centre, radius, viewers, segments) {
   return false;
 }
 
-export function glowFor(marker, { lighting, dpi, segments = [], viewers = [] }) {
-  if (!marker || !marker.position) return null;
+/* Every glow this lamp needs: one spec per tile, or an empty list if it
+ * should not be lit at all. */
+export function glowsFor(marker, { lighting, dpi, segments = [], viewers = [] }) {
+  if (!marker || !marker.position) return [];
   const spec = (marker.metadata || {})[LIGHT_KEY] || {};
   const radius = lightRadius(spec.range, dpi, lighting.radius);
   if (!(radius > 0) || !Number.isFinite(marker.position.x)
-      || !Number.isFinite(marker.position.y)) return null;
+      || !Number.isFinite(marker.position.y)) return [];
 
   const centre = { x: marker.position.x, y: marker.position.y };
-
-  const rgb = (lighting.tint ? parseLightColour(lighting.tint) : null)
-    || parseLightColour(spec.color) || WARM;
-  // Always computed, even with the lamp's own shadows switched off: the
-  // visibility test needs the same walls, and that is a separate switch.
-  const occ = occludersFor(centre, radius, segments);
+  const inReach = segmentsInReach(centre, radius, segments);
 
   /* THE PRE-GATE. When the lamp is only to show where somebody can see,
    * and no part of its pool is in anybody's line of sight, there is
    * nothing to draw -- so no effect is created, rather than one created
    * and then masked to nothing. An unexplored building costs no shader
    * time at all, which is the common case and most of why seven viewers
-   * per lamp is affordable at all. */
+   * per lamp is affordable. */
+  /* Against EVERY wall on the floor, not just the ones near the lamp.
+   * A wall that hides a lamp from somebody across the room is nowhere
+   * near the lamp -- it is next to the viewer, or halfway between -- and
+   * testing only the lamp's own neighbourhood declared it visible.
+   *
+   * This is also the division of labour that makes the per-pixel mask
+   * affordable. The ray from a distant viewer to a pixel can be blocked
+   * anywhere along its length, which is unbounded geometry; the shader
+   * only carries the walls near its own tile. So the exact question --
+   * can anyone see this lamp at all -- is answered here, in JavaScript,
+   * where the whole floor is available and nine rays per viewer is
+   * nothing. The shader then refines WHICH PART of a lamp that somebody
+   * can see is lit, using local walls, which is the case that actually
+   * comes up: seeing into a room through its doorway. */
+  if (lighting.seenOnly && !poolIsSeen(centre, radius, viewers, segments)) {
+    return [];
+  }
+
+  const rgb = (lighting.tint ? parseLightColour(lighting.tint) : null)
+    || parseLightColour(spec.color) || WARM;
   const seen = lighting.seenOnly ? viewersFor(centre, radius, viewers) : [];
-  if (lighting.seenOnly
-      && !poolIsSeen(centre, radius, viewers, segments)) return null;
+  const brightness = lightBrightness(spec.intensity, lighting.brightness);
+  const flameSeed = seedFrom(marker.id);
 
-  const uniforms = [
-    { name: "tint", value: { x: rgb.r, y: rgb.g, z: rgb.b } },
-    { name: "brightness", value: lightBrightness(spec.intensity, lighting.brightness) },
-    { name: "flicker", value: lighting.flicker },
-    // A touch over two cycles a second at the default speed: slow enough
-    // to read as a flame rather than a fault, fast enough to be alive.
-    { name: "rate", value: 2.2 * lighting.speed },
-    { name: "seed", value: seedFrom(marker.id) },
-    { name: "segCount", value: occ.length },
-    { name: "castShadows", value: lighting.shadows ? 1 : 0 },
-    // Zero means "nobody is masking this", which the shader reads as
-    // fully seen -- so switching the setting off needs no other change.
-    { name: "viewerCount", value: seen.length },
-  ];
-  for (let i = 0; i < MAX_OCCLUDERS; i++) {
-    const s = occ[i];
-    uniforms.push({ name: `segA${i}`, value: s ? { x: s[0].x, y: s[0].y } : { x: 0, y: 0 } });
-    uniforms.push({ name: `segB${i}`, value: s ? { x: s[1].x, y: s[1].y } : { x: 0, y: 0 } });
-  }
-  for (let i = 0; i < MAX_VIEWERS; i++) {
-    const v = seen[i];
-    uniforms.push({ name: `viewer${i}`,
-                    value: v ? { x: v.x, y: v.y } : { x: 0, y: 0 } });
-  }
+  /* Split until each piece carries a workable number of walls. The
+   * margin is the penumbra's outermost ray plus a little: those rays run
+   * slightly to the side of the line being shaded, so a wall just
+   * outside the tile can still matter to it. */
+  const box = { x: centre.x - radius, y: centre.y - radius,
+                width: radius * 2, height: radius * 2 };
+  const tiles = tilesFor(centre, box, inReach, MAX_OCCLUDERS,
+                         MAX_TILE_DEPTH, radius * (PENUMBRA + 0.03));
 
-  return {
-    of: marker.id,
-    kind: "glow",
-    // A standalone effect "takes the width, height and position values of
-    // the item and draws a rectangle", so position is the rectangle's
-    // corner and the lamp is at its middle.
-    position: { x: centre.x - radius, y: centre.y - radius },
-    width: radius * 2,
-    height: radius * 2,
-    uniforms,
-  };
+  return tiles.map((tile, i) => {
+    const origin = { x: tile.rect.x, y: tile.rect.y };
+    const occ = localise(tile.segments, origin, centre, MAX_OCCLUDERS);
+    const uniforms = [
+      // The lamp is no longer the middle of its box, so it is passed.
+      { name: "lamp", value: { x: centre.x - origin.x, y: centre.y - origin.y } },
+      { name: "reach", value: radius },
+      { name: "tint", value: { x: rgb.r, y: rgb.g, z: rgb.b } },
+      { name: "brightness", value: brightness },
+      { name: "flicker", value: lighting.flicker },
+      // A touch over two cycles a second at the default speed: slow
+      // enough to read as a flame rather than a fault, fast enough to be
+      // alive. Seeded per LAMP, not per tile, or a split pool would
+      // flicker out of step with itself.
+      { name: "rate", value: 2.2 * lighting.speed },
+      { name: "seed", value: flameSeed },
+      { name: "segCount", value: occ.length },
+      { name: "castShadows", value: lighting.shadows ? 1 : 0 },
+      // Zero means "nobody is masking this", which the shader reads as
+      // fully seen -- so switching the setting off needs no other change.
+      { name: "viewerCount", value: seen.length },
+    ];
+    for (let j = 0; j < MAX_OCCLUDERS; j++) {
+      const sg = occ[j];
+      uniforms.push({ name: `segA${j}`,
+                      value: sg ? { x: sg[0].x, y: sg[0].y } : { x: 0, y: 0 } });
+      uniforms.push({ name: `segB${j}`,
+                      value: sg ? { x: sg[1].x, y: sg[1].y } : { x: 0, y: 0 } });
+    }
+    for (let j = 0; j < MAX_VIEWERS; j++) {
+      const v = seen[j];
+      uniforms.push({ name: `viewer${j}`,
+                      value: v ? { x: v.x - (origin.x - box.x),
+                                   y: v.y - (origin.y - box.y) }
+                               : { x: 0, y: 0 } });
+    }
+
+    return {
+      // One key per tile, so tiles are added, updated and removed on
+      // their own -- a token walking past only changes the tiles it can
+      // newly see into.
+      of: tiles.length === 1 ? marker.id : `${marker.id}#${i}`,
+      lamp: marker.id,
+      kind: "glow",
+      dropped: tile.dropped,
+      // A standalone effect "takes the width, height and position values
+      // of the item and draws a rectangle", so position is the corner.
+      position: origin,
+      width: tile.rect.width,
+      height: tile.rect.height,
+      uniforms,
+    };
+  });
 }
 
-/* Every glow the scene should currently have.
- *
- * `markers` is already filtered to the floor being shown by the caller,
- * because which floor that is belongs to the floor logic and not here.
- */
 export function planGlows(markers, opts) {
   if (!opts.lighting.glow) return [];
   const out = [];
-  for (const m of markers) {
-    const g = glowFor(m, opts);
-    if (g) out.push(g);
-  }
+  for (const m of markers) out.push(...glowsFor(m, opts));
   return out;
 }
 
