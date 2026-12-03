@@ -773,13 +773,19 @@ function renderImport() {
   }, { min: HEIGHT_STEP, max: maxUsefulHeightCells(cfg), placeholder: "cells" }));
   body.append(r);
 
-  /* A visible switch, because importing twenty-odd lights changes how a
-   * scene looks and should not arrive as a surprise. */
+  /* Still a switch, but a much cheaper one than it was: the lamps are
+   * recorded, and neither lighting nor glowing until switched on in
+   * Lighting. Leaving it ticked costs nothing visible. */
   const lightRow = document.createElement("div");
   lightRow.className = "row";
-  lightRow.append(check("Also import each floor's lights", importLights,
+  lightRow.append(check("Also bring in each floor's lamps", importLights,
                         (v) => { importLights = v; }));
   body.append(lightRow);
+  const lightNote = document.createElement("p");
+  lightNote.className = "note";
+  lightNote.textContent = "They arrive switched off. Turn them on under "
+    + "Lighting, where their brightness and flicker live.";
+  body.append(lightNote);
 
   renderArtwork(body);
 

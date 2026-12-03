@@ -13,7 +13,7 @@ how to run them.
 
 | path | what |
 |---|---|
-| `extension/` | the extension itself: panel, save format, context menu, visibility rule, DA import |
+| `extension/` | the extension itself: panel, background page, save format, context menu, visibility rule, DA import |
 | `lib/` | the pinhole parallax formulas, shared with the spike and (later) the shader |
 | `phase0/` | the throwaway parallax spike — see `phase0/README.md` |
 | `tests/` | the panel smoke test and its mock of the Owlbear SDK |
@@ -340,11 +340,11 @@ would mean cutting holes in an image item, which Owlbear does not offer.
 
 ### Working with a fog extension
 
-Walls, doors and lights are created in the form the **official Dynamic
-Fog** extension reads. The SDK does export `buildWall()` and
-`buildLight()`, but the host refuses to create those item types — vision
-in Owlbear is supplied by an extension reading ordinary drawables, not by
-a native wall type.
+Nothing in Owlbear is natively a wall or a light. The SDK exports
+`buildWall()` and `buildLight()`, but the host refuses to create those
+item types — vision is supplied by an extension reading ordinary
+drawables, so walls and lamps are whatever a fog extension reads, and the
+two common ones read entirely different things.
 
 The import targets **Smoke & Spectre** by default, and the dropdown in
 the import section switches to Dynamic Fog or both. There is no neutral
@@ -372,8 +372,8 @@ draws the ones it knows about and the rest were just ghosted curves. The
 door *markers* did follow the metadata, which is why doors looked fixed
 and walls did not.
 
-**Vision follows the floor.** A token that is not on the floor being
-shown has Smoke's `hasVision` switched off, and switched back on when its
+**Vision follows the floor.** A token — or a lamp — that is not on the
+floor being shown has Smoke's `hasVision` switched off, and switched back on when its
 own floor comes up — otherwise a mini left downstairs keeps revealing the
 ground floor while you play on the storey above. Hiding it is not enough:
 Smoke gives vision to anything flagged for it, seen or not.
@@ -421,6 +421,67 @@ section has two tools, both read-only:
   anywhere in the scene, grouped by namespace, with an example value and
   where it lives. That is how to find a format when you do not already
   know which item is carrying it.
+
+### Lighting
+
+A Dungeon Alchemist export brings its lamps along: a position, a reach in
+cells, an intensity and a colour (`ffFFEBBF`, a warm candle white, for
+most of them). The **Lighting** section does two separate things with
+them, and they are separate switches because they fail differently.
+
+**Lamps light the map** makes each lamp a real vision source. Under Smoke
+& Spectre it carries Smoke's own vision settings, read off a token Smoke
+had vision enabled for — every value a string, as Smoke writes them — so
+its light stops at the same vision lines sight does. Under Dynamic Fog it
+carries that extension's light instead.
+
+This is the part that was wrong at first. The lamps were given *Dynamic
+Fog's* light metadata while the walls were written in *Smoke's* format,
+and Dynamic Fog reads its own walls — of which there were none. The light
+poured through every wall, on every floor at once.
+
+So lamps now get the same per-floor treatment the walls do: the floor
+being shown has its lamps in the scene and no other floor does. Switching
+a lamp off was not enough — under Dynamic Fog the marker has to stop
+existing, because that extension knows nothing about floors.
+
+**Flickering glow** is the atmospheric half, and it is this extension's
+own rather than a fog extension's. Each lamp gets an `EFFECT` item
+carrying a fragment shader (SKSL, Skia's shading language), which Owlbear
+re-renders every frame with an advancing `time` uniform — so it can
+animate with no item writes and no polling. The flicker is smoothed value
+noise plus a faster ripple, seeded per lamp so two sconces on one wall do
+not pulse in lockstep.
+
+Owning the shader also means owning the occlusion. The floor's wall
+segments are already kept in the save format, so the nearest twelve are
+handed to the shader as uniforms and shadow-cast with three rays per
+pixel — enough for a soft edge. The glow sits on the `DRAWING` layer:
+above the map, below the minis standing in the light, and below fog, so a
+lamp in a room nobody has explored stays covered like everything else in
+it.
+
+Four sliders scale what the file said rather than replacing it:
+brightness, size, flicker and flicker speed, with the reach and
+brightness the file gave shown underneath so they read as multipliers of
+something real. The colour picker overrides every lamp's own colour for a
+scene that wants a mood; **From file** gives them back.
+
+Worth knowing:
+
+* The glow is drawn by a **background page**, one per client, because an
+  `EFFECT` lives in `scene.local` — per client, never in the scene file,
+  which is why effects are allowed at all. Drawing them from the panel
+  would mean the lamps went out whenever you collapsed it. The section
+  reports what that page is actually doing, because a shader Skia refuses
+  to compile draws nothing and says nothing.
+* The markers are **invisible and unlocked**. Unlocked because they used
+  to be locked, and the result was a light you could see the fog
+  extension's icon for and could not click — so you could not move it or
+  change it. Invisible because they must not show on the projector, which
+  leaves nothing to click; **Select this floor's lamps** is the way in.
+* Both switches are **off after an import**. Bringing in a map should not
+  change what players can see, or how the table looks, until asked.
 
 ### The parallax spike, on the real table
 
