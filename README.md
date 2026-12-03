@@ -311,17 +311,17 @@ flag. `FogStyle` is `{color, strokeWidth}` — **no texture, no image** —
 and there is no fog item type in the SDK at all. So "the fog looks like
 the roof" is not something an extension can ask Owlbear for.
 
-**Reveal the outdoors, fog only the building** is a switch in *Fog &
-vision*. It reveals everything outside the shown floor's walls, leaving
-the rooms under fog for tokens to explore, and follows the floor as you
-switch. Your fog fill setting is never touched — leave it on, or there
-is nothing for it to mean.
+**Cover the building with fog** is a switch in *Fog & vision*. It covers
+the shown floor's rooms, leaves the outdoors clear, and follows the
+floor as you switch. Your fog fill setting is never touched.
 
-The direction matters and is easy to get backwards. With the scene's fog
-filled, a fog region is an area that has been **revealed**: the map
-starts covered and vision uncovers it. Fogging the building therefore
-fogs what is already fogged and reveals nothing, which is why an earlier
-version produced fog no token could clear.
+**Tokens do not reveal it.** This is *static* fog — the kind the fog
+tool draws — and vision does not clear it. The only fog vision clears is
+the fog your fog extension fills the map with, and that covers
+everything and cannot be shaped. There is no item that is both shaped
+and revealable, so "rooms under fog of war, outdoors permanently clear"
+is not available. Use this to black out rooms deliberately, or leave it
+off.
 
 A fog region is an ordinary `PATH` on the `FOG` layer with no metadata
 of its own — the same for Owlbear's fog and for Smoke, which is why this

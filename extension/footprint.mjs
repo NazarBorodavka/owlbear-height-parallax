@@ -159,28 +159,13 @@ function simplify(loop) {
   return out.length >= 3 ? out : loop;
 }
 
-/* The outdoors: everything on the map EXCEPT the built area.
+/* Path commands for a set of outlines, as fog regions.
  *
- * Expressed as one path -- the map's rectangle, then each building
- * outline as a hole -- so an even-odd fill leaves exactly the outside.
- *
- * This is the shape that matters, not the building's. With the scene's
- * fog filled, a fog region is an area that has been REVEALED: the map
- * starts covered and vision uncovers it. So fogging the building would
- * fog what is already fogged and reveal nothing, while revealing the
- * outdoors leaves the rooms under dynamic fog for tokens to explore --
- * which is the thing actually wanted.
+ * A fog region on the FOG layer ADDS fog -- confirmed the hard way, by
+ * generating the inverse and watching everything except the building go
+ * dark. So the building's own outlines are what gets drawn.
  */
-export function outdoorsPath(polys, mapRect) {
-  if (!polys.length || !mapRect || !(mapRect.w > 0) || !(mapRect.h > 0)) return null;
-  const ring = (pts) => pts.map((p, i) => [i === 0 ? 0 : 1, p.x, p.y]);
-  return [
-    ...ring([
-      { x: mapRect.x, y: mapRect.y },
-      { x: mapRect.x + mapRect.w, y: mapRect.y },
-      { x: mapRect.x + mapRect.w, y: mapRect.y + mapRect.h },
-      { x: mapRect.x, y: mapRect.y + mapRect.h },
-    ]),
-    ...polys.flatMap(ring),
-  ];
+export function fogCommands(polys) {
+  if (!polys.length) return null;
+  return polys.flatMap((pts) => pts.map((p, i) => [i === 0 ? 0 : 1, p.x, p.y]));
 }

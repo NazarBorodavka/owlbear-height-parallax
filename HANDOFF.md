@@ -607,13 +607,19 @@ the user rather than quietly scoping it down:
   An intermediate version concluded the opposite from the absence and
   withdrew the feature from Smoke; that was wrong.
 
-  What was actually wrong was the direction. With the scene's fog
-  FILLED, a fog region is an area that has been **revealed**: the map
-  starts covered and vision uncovers it. So fogging the building fogs
-  what is already fogged and reveals nothing, which is exactly what the
-  GM saw. The feature now reveals the OUTDOORS — the map rectangle with
-  each building outline as an even-odd hole — and never touches the
-  scene's own `filled` setting, which is the GM's.
+  A fog region **ADDS** fog. Established by generating the inverse — the
+  map with the building as an even-odd hole — and watching everything
+  except the building go dark. The original direction was right.
+
+  **What a fog region cannot be is revealed by vision.** It is static
+  fog, the kind the fog tool draws. The only fog a token clears is the
+  fog the fog extension fills the map with, and that covers everything
+  and cannot be shaped. So "rooms under fog of war, outdoors permanently
+  clear" is not expressible with the items available, and the feature is
+  labelled as the deliberate blackout it actually is. Three attempts
+  went into this: fog the building (works, not revealable), withdraw it
+  under Smoke (wrong — its fog is ordinary FOG-layer items), reveal the
+  outdoors (inverted). The scene's own `filled` is never touched.
 
   **Token vision (2026-12-03).** Smoke flags a token's vision on the
   token itself:

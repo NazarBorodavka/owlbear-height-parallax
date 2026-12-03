@@ -50,7 +50,7 @@ import {
   SMOKE_VISION_KEY, VISION_OFF_KEY,
 } from "./smoke.mjs";
 import { PARALLAX_BASE_KEY, planParallax } from "./parallax.mjs";
-import { footprintPolygons, outdoorsPath } from "./footprint.mjs";
+import { footprintPolygons, fogCommands } from "./footprint.mjs";
 
 /* Replaced with a content hash by tools/build-manifest.mjs, and shown in
  * the panel so that "which build is this" never has to be guessed at
@@ -972,20 +972,21 @@ async function syncBuildingFog() {
      * is ever inside. */
     const polys = footprintPolygons(fogSegmentsFor(slot), dpi);
     if (!polys.length) return;
-    const commands = outdoorsPath(polys, await fogMapRect(polys, dpi));
+    const commands = fogCommands(polys);
     if (!commands) return;
 
-    /* The scene's own `filled` is left exactly as the GM set it. A fog
-     * region on a filled map is an area that has been REVEALED -- the
-     * map starts covered and vision uncovers it -- so this reveals the
-     * OUTDOORS and leaves the rooms under dynamic fog for tokens to
-     * explore. Fogging the building instead would fog what is already
-     * fogged, which is what it did at first, and nothing could reveal
-     * it. */
+    /* The building's own outlines. A fog region ADDS fog -- established
+     * by generating the inverse and watching everything except the
+     * building go dark -- so this is the shape that covers the rooms.
+     *
+     * It is STATIC fog: the kind the fog tool draws, which vision does
+     * not clear. Nothing available here can make a region a token
+     * reveals; see the note the panel shows. The scene's own `filled`
+     * setting is left alone either way. */
     await OBR.scene.items.addItems([
       buildPath()
         .commands(commands)
-        .fillRule("evenodd")
+        .fillRule("nonzero")
         .layer("FOG")
         .name("Fog Path")
         .metadata({ [FOG_KEY]: { layer: slot } })
@@ -999,26 +1000,6 @@ async function syncBuildingFog() {
   }
 }
 
-/* The rectangle to reveal the outdoors within: the map image if there is
- * one, since that is what "the map" means to the GM, and otherwise a
- * generous margin around the building. */
-async function fogMapRect(polys, dpi) {
-  const maps = allItems.filter((it) => it.layer === "MAP");
-  if (maps.length) {
-    try {
-      const b = await OBR.scene.items.getItemBounds(maps.map((it) => it.id));
-      if (b.width > 0 && b.height > 0) {
-        return { x: b.min.x, y: b.min.y, w: b.width, h: b.height };
-      }
-    } catch { /* fall through to the margin */ }
-  }
-  const xs = polys.flatMap((p) => p.map((q) => q.x));
-  const ys = polys.flatMap((p) => p.map((q) => q.y));
-  const pad = dpi * 20;
-  return { x: Math.min(...xs) - pad, y: Math.min(...ys) - pad,
-           w: (Math.max(...xs) - Math.min(...xs)) + pad * 2,
-           h: (Math.max(...ys) - Math.min(...ys)) + pad * 2 };
-}
 
 /* The fog colour follows the floor being shown.
  *
@@ -1248,21 +1229,32 @@ function renderFog() {
 
   const bfRow = document.createElement("div");
   bfRow.className = "row";
-  bfRow.append(check("Reveal the outdoors, fog only the building",
+  bfRow.append(check("Cover the building with fog",
     !!cfg.buildingFog, (v) => saveConfig((c) => { c.buildingFog = v; })));
   body.append(bfRow);
 
   const bfNote = document.createElement("p");
   bfNote.className = "note";
   bfNote.textContent = cfg.buildingFog
-    ? "On. Everything outside the floor's walls is revealed, so only the "
-      + "rooms are left under fog for tokens to explore. The shape comes "
-      + "from that floor's own walls and follows it as you switch floors. "
-      + "Your fog fill setting is not touched."
-    : "Off. When on, the area outside the shown floor's walls is revealed "
-      + "and the rooms are left fogged, worked out from that floor's walls. "
-      + "Leave fog fill on for it to mean anything.";
+    ? "On. The shape comes from the shown floor's own walls and follows it "
+      + "as you switch floors."
+    : "Off. When on, the shown floor's rooms are covered with fog and the "
+      + "outdoors is left clear, worked out from that floor's walls.";
   body.append(bfNote);
+
+  /* Said plainly because it is the thing the GM wanted and cannot have.
+   * A fog region is STATIC fog -- what the fog tool draws -- and vision
+   * does not clear it. Smoke's own fill IS cleared by vision, but it is
+   * all-or-nothing and cannot be shaped. There is no item available that
+   * is both shaped and revealable. */
+  const bfLimit = document.createElement("p");
+  bfLimit.className = "note warnText";
+  bfLimit.textContent = "Tokens do not reveal this. It is static fog, the "
+    + "kind the fog tool draws, and only the fog your fog extension fills "
+    + "the map with is cleared by vision - which covers everything and "
+    + "cannot be shaped. Use this to black out rooms deliberately, not as "
+    + "fog of war.";
+  body.append(bfLimit);
 }
 
 /* ------------------------------------------------------------------ */

@@ -859,30 +859,29 @@ const fogPaths = () => [...mock.store.items.values()]
 
 /* Fog is a switch, not a button: the shape changes with the floor, so a
  * button would be one you had to remember to press. */
-/* The shape generated is the OUTDOORS, not the building. With the
- * scene's fog filled, a fog region is an area that has been REVEALED --
- * the map starts covered and vision uncovers it -- so fogging the
- * building fogs what is already fogged and reveals nothing, while
- * revealing the outdoors leaves the rooms under dynamic fog for tokens
- * to explore. Getting that backwards is why nothing could be revealed. */
+/* A fog region ADDS fog, so the shape generated is the building's own
+ * outline. An intermediate version generated the inverse and everything
+ * EXCEPT the building went dark. It is STATIC fog either way -- vision
+ * does not clear it -- which is a limit of what fog items can express,
+ * not of the shape. */
 const fogSwitch = () => {
   // Re-queried each time: the section re-renders on every change, so a
   // node held across one is detached and clicking it does nothing.
   const fb = document.getElementById("fogBody");
   const lab = fb && [...fb.querySelectorAll("label")]
-    .find((l) => /Reveal the outdoors/.test(l.textContent));
+    .find((l) => /Cover the building/.test(l.textContent));
   return lab && lab.querySelector("input");
 };
 const fogFillBefore = mock.store.fogFilled;
-(await waitFor("the outdoors switch", fogSwitch)).click();
+(await waitFor("the building-fog switch", fogSwitch)).click();
 await waitFor("the fog region to be generated", () => fogPaths().length > 0);
 const fp = fogPaths()[0];
 check("fog is generated as a plain path on the fog layer",
       fp.type === "PATH" && fp.layer === "FOG" && fp.name === "Fog Path",
       `${fp.type}/${fp.layer}/${fp.name}`);
-check("it is the map with the building as a hole, not the building",
-      fp.commands.filter((c) => c[0] === 0).length >= 2
-      && fp.fillRule === "evenodd",
+check("it traces the building, one ring per enclosed area",
+      fp.commands.filter((c) => c[0] === 0).length >= 1
+      && fp.fillRule === "nonzero",
       `${fp.commands.filter((c) => c[0] === 0).length} rings, ${fp.fillRule}`);
 /* The GM's own fog fill is theirs. An earlier version turned it off,
  * which is what made the generated fog unrevealable. */
