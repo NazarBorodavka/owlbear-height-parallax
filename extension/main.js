@@ -1030,15 +1030,40 @@ async function syncFogColour() {
 /* The one place a Smoke vision line is built, used both by an import and
  * by rebuilding a floor that has come back into view.
  *
- * Anchored at its first point, with the rest relative, and not attached
- * to anything: both are what Smoke's own lines look like, and ours
- * differing was the likeliest reason its tools would not bite on them.
+ * Matched field for field against a line Smoke drew itself, because
+ * three things went wrong while ours differed from its and none of them
+ * said why: its window tool would not bite on ours, it drew ours in a
+ * different colour, and the GM could not walk through them with wall
+ * pass on.
+ *
+ * Two differences, both mine:
+ *
+ *  - ANCHORING. Smoke's own sit at position (0,0) with absolute scene
+ *    coordinates in `points`. An earlier guess moved ours to an anchor
+ *    at the first point with the rest relative -- on the reasoning that
+ *    every wall claiming to be at the origin must confuse a spatial
+ *    index. Smoke evidently does not mind, and matching it is worth more
+ *    than the reasoning.
+ *  - STYLE. Ours carried the builder's defaults: a WHITE stroke and,
+ *    worse, fillOpacity 1 on an open curve. Smoke's are black at zero
+ *    fill opacity with a wider stroke.
  */
+const SMOKE_LINE_STYLE = {
+  fillColor: "#000000",
+  fillOpacity: 0,
+  strokeColor: "#000000",
+  strokeOpacity: 1,
+  strokeWidth: 8,
+  strokeDash: [],
+  tension: 0,
+  closed: false,
+};
+
 function smokeVisionLine(points, kind, blocking, stamp) {
-  const [first] = points;
   return buildCurve()
-    .points(points.map((p) => ({ x: p.x - first.x, y: p.y - first.y })))
-    .position({ x: first.x, y: first.y })
+    .points(points.map((p) => ({ x: p.x, y: p.y })))
+    .position({ x: 0, y: 0 })
+    .style({ ...SMOKE_LINE_STYLE })
     .tension(0)
     .closed(false)
     .visible(false)

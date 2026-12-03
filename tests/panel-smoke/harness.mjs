@@ -617,16 +617,24 @@ check("and the lights still travel with the map",
  * 500 + 1*150 = 650. This is the number that silently goes wrong if
  * map_origin is not subtracted. */
 const firstWall = ofKind("wall").find((w) => w.points);
-/* A curve renders at position + point, and these are anchored at their
- * first point -- Smoke's own are, and ours sitting at (0,0) with
- * absolute coordinates was the one structural difference left between
- * them. So the world position of the first point is the item's own. */
-check("wall coordinates land where the map actually is",
-      firstWall.position.x === 1750 && firstWall.position.y === 650,
+/* A curve renders at position + point, so where that split falls is a
+ * free choice -- but not one we get to make. A vision line drawn with
+ * Smoke's own tool sits at position (0,0) and carries absolute
+ * coordinates, and Smoke's window tool would not bite on ours while
+ * they were anchored at their first point instead. Match it exactly. */
+check("vision lines sit at the origin, as Smoke's own do",
+      firstWall.position.x === 0 && firstWall.position.y === 0,
       JSON.stringify(firstWall.position));
-check("and the points are relative to that anchor, as a curve's are",
-      firstWall.points[0].x === 0 && firstWall.points[0].y === 0,
+check("so the points themselves land where the map actually is",
+      firstWall.points[0].x === 1750 && firstWall.points[0].y === 650,
       JSON.stringify(firstWall.points[0]));
+/* The style was the other half of it: a curve's defaults are a white
+ * 5px stroke over an opaque fill, which drew a filled white blob over
+ * the map instead of Smoke's hairline. */
+check("and they are styled as Smoke styles its own",
+      firstWall.style.strokeColor === "#000000" && firstWall.style.fillOpacity === 0
+      && firstWall.style.strokeWidth === 8 && firstWall.style.strokeOpacity === 1,
+      JSON.stringify(firstWall.style));
 
 const after = normaliseConfig(mock.store.metadata[CONFIG_KEY]);
 check("three layers were configured automatically",
