@@ -916,6 +916,46 @@ await tick();
 check("a floor with no colour set leaves the fog alone",
       spy.fogColors.length === fogWrites, spy.fogColors.join(","));
 
+/* --- vision follows the floor -------------------------------------- */
+/* Hiding a token was never enough: Smoke gives vision to anything
+ * flagged for it, seen or not, so a mini left downstairs kept revealing
+ * the ground floor while the storey above was being played on. */
+const VISION = "com.battle-system.smoke/hasVision";
+const VISION_OFF = "com.candlewickstudio.heightlayers/visionOffByFloor";
+mock.seedItem({ ...mkItem("seer", "Jimothy"),
+  metadata: { [VISION]: true, "com.battle-system.smoke/visionRange": "30" } });
+mock.seedItem({ ...mkItem("blind", "No vision"), metadata: { [VISION]: false } });
+await OBR.scene.items.updateItems([], () => {});
+
+await saveCfg((c) => {
+  [0, 2.5, 5].forEach((h, i) => { c.layers[i].heightCells = h; c.layers[i].enabled = true; });
+});
+await waitFor("the downstairs token to go dark",
+  () => itemById("seer").metadata[VISION] === false);
+check("a token on another floor stops lighting the map",
+      itemById("seer").metadata[VISION] === false
+      && itemById("seer").metadata[VISION_OFF] === true);
+check("its range and angles are left alone",
+      itemById("seer").metadata["com.battle-system.smoke/visionRange"] === "30",
+      "only the switch is this extension's business");
+check("a token the GM gave no vision is not touched",
+      itemById("blind").metadata[VISION] === false
+      && !(VISION_OFF in itemById("blind").metadata),
+      "it must not acquire vision by standing on the right floor");
+
+// Bring the ground floor up: the token that was darkened lights again.
+await saveCfg((c) => { c.layers[1].enabled = false; c.layers[2].enabled = false; });
+await waitFor("vision to come back",
+  () => itemById("seer").metadata[VISION] === true);
+check("vision comes back when its own floor does",
+      itemById("seer").metadata[VISION] === true
+      && !(VISION_OFF in itemById("seer").metadata));
+check("and the one with none still has none",
+      itemById("blind").metadata[VISION] === false);
+await saveCfg((c) => { c.layers[1].enabled = true; c.layers[2].enabled = true; });
+await waitFor("it to go dark again",
+  () => itemById("seer").metadata[VISION] === false);
+
 /* --- artwork binds itself ----------------------------------------- */
 /* The step that was missing in practice: an image dragged in by hand was
  * left unbound, and an unbound image never hides -- so every floor's

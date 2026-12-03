@@ -160,3 +160,68 @@ test("flat geometry round-trips to points", () => {
   assert.deepEqual(geometryPoints({ p: [1, 2, 3] }), [{ x: 1, y: 2 }],
                    "an odd trailing number is ignored, not turned into NaN");
 });
+
+/* ------------------------------------------------------------------ */
+/* Token vision                                                        */
+/* ------------------------------------------------------------------ */
+import {
+  planTokenVision, SMOKE_VISION_KEY, VISION_OFF_KEY,
+} from "./smoke.mjs";
+import { HEIGHT_KEY, itemHeight } from "./config.mjs";
+
+const tok = (id, height, vision, ours) => ({
+  id, metadata: {
+    ...(height === null ? {} : { [HEIGHT_KEY]: height }),
+    ...(vision === undefined ? {} : { [SMOKE_VISION_KEY]: vision }),
+    ...(ours ? { [VISION_OFF_KEY]: true } : {}),
+  },
+});
+const visionPlan = (cfg, items) =>
+  planTokenVision(cfg, items, { heightOf: itemHeight });
+
+test("a token on another floor stops lighting the map", () => {
+  /* Hiding it was never enough: Smoke gives vision to anything flagged
+   * for it, seen or not, so a mini left downstairs kept revealing the
+   * ground floor while the storey above was being played on. */
+  const cfg = building();                     // floor 2 at 5 is on top
+  const plan = visionPlan(cfg, [
+    tok("upstairs", 5, true), tok("downstairs", 0, true),
+  ]);
+  assert.deepEqual(plan.map((u) => [u.id, u.hasVision]), [["downstairs", false]]);
+});
+
+test("a token above the floor being shown is dark too", () => {
+  // It is not hidden -- 6.3's strict > -- but it must not light the map.
+  const cfg = building(true, true, false);    // floor 1 at 2.5 is on top
+  const plan = visionPlan(cfg, [tok("roof", 5, true)]);
+  assert.deepEqual(plan.map((u) => u.id), ["roof"]);
+});
+
+test("vision comes back when its own floor does", () => {
+  const cfg = building(true, false, false);   // the ground floor
+  const [u] = visionPlan(cfg, [tok("downstairs", 0, false, true)]);
+  assert.equal(u.hasVision, true);
+  assert.equal(u.restoring, true);
+});
+
+test("only vision this turned off is ever turned back on", () => {
+  /* A token the GM gave no vision to must not acquire it by standing on
+   * the right floor. */
+  const cfg = building(true, false, false);
+  assert.deepEqual(visionPlan(cfg, [tok("dark", 0, false)]), []);
+  assert.deepEqual(visionPlan(cfg, [tok("none", 0, undefined)]), [],
+                   "a token with no vision settings is not a vision token");
+});
+
+test("nothing is written when the scene already matches", () => {
+  const cfg = building();
+  assert.deepEqual(visionPlan(cfg, [
+    tok("upstairs", 5, true), tok("downstairs", 0, false, true),
+  ]), []);
+});
+
+test("with no floor shown, every vision token goes dark", () => {
+  const cfg = building(false, false, false);
+  const plan = visionPlan(cfg, [tok("a", 0, true), tok("b", 5, true)]);
+  assert.deepEqual(plan.map((u) => u.hasVision), [false, false]);
+});

@@ -154,9 +154,15 @@ export function relevantSignature(items) {
   let s = "";
   for (const it of items) {
     if (!participates(it)) continue;
-    const h = it.metadata ? it.metadata[HEIGHT_KEY] : undefined;
-    const m = it.metadata ? it.metadata[MEMBER_KEY] : undefined;
+    const md = it.metadata || {};
+    const h = md[HEIGHT_KEY];
+    const m = md[MEMBER_KEY];
+    /* Smoke's vision switch is in here because the pass that drives it
+     * runs off this signature: a floor change that altered nothing else
+     * would otherwise never trigger it again. */
+    const v = md["com.battle-system.smoke/hasVision"];
     s += `${it.id}:${h === undefined ? "" : h}:${m === undefined ? "" : m}`
+       + `:${v === undefined ? "" : (v ? 1 : 0)}`
        + `:${it.visible ? 1 : 0}:${markedByUs(it) ? 1 : 0};`;
   }
   return s;

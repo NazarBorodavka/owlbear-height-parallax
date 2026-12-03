@@ -365,6 +365,16 @@ draws the ones it knows about and the rest were just ghosted curves. The
 door *markers* did follow the metadata, which is why doors looked fixed
 and walls did not.
 
+**Vision follows the floor.** A token that is not on the floor being
+shown has Smoke's `hasVision` switched off, and switched back on when its
+own floor comes up — otherwise a mini left downstairs keeps revealing the
+ground floor while you play on the storey above. Hiding it is not enough:
+Smoke gives vision to anything flagged for it, seen or not.
+
+Only the switch is touched — range, angles and falloff are your settings
+and are left alone — and only on tokens this turned off, so a token you
+gave no vision to never acquires it by standing on the right floor.
+
 **Doors and windows are told apart.** Universal VTT has no window type,
 but Dungeon Alchemist renders a *closed* portal as a door and an *open*
 one as a window — confirmed by marking every portal on the rendered image

@@ -598,6 +598,27 @@ the user rather than quietly scoping it down:
   for the GM. On a player's screen, and therefore on the projector, they
   are simply absent.
 
+  **Token vision (2026-12-03).** Smoke flags a token's vision on the
+  token itself:
+
+  ```jsonc
+  "com.battle-system.smoke/hasVision": true,
+  "com.battle-system.smoke/visionRange": "30",      // strings, not numbers
+  "com.battle-system.smoke/visionSourceRange": "0",
+  "com.battle-system.smoke/visionFallOff": "0",
+  "com.battle-system.smoke/visionInAngle": "360",
+  "com.battle-system.smoke/visionOutAngle": "360",
+  "com.battle-system.smoke/visionDark": "0"
+  ```
+
+  Hiding a token does not stop it: Smoke gives vision to anything flagged
+  for it, seen or not, so a mini left on a floor that is not being shown
+  keeps revealing that floor. `hasVision` is switched off for tokens
+  whose height is not the shown floor's, and back on when it is. Only
+  that key is touched — the ranges and angles are the GM's — and only on
+  tokens this extension switched off, marked with its own key, so a token
+  the GM gave no vision to never acquires it.
+
   **Windows (2026-12-01).** Smoke's window is the same CURVE with one
   more flag:
 

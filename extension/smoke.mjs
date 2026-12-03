@@ -158,3 +158,51 @@ export const geometryPoints = (g) => {
   for (let i = 0; i + 1 < g.p.length; i += 2) out.push({ x: g.p[i], y: g.p[i + 1] });
   return out;
 };
+
+/* ------------------------------------------------------------------ */
+/* Token vision                                                        */
+/* ------------------------------------------------------------------ */
+/* A token on another floor still lit the map through it. Hiding the
+ * token is not enough -- Smoke gives vision to anything flagged for it,
+ * seen or not -- so a mini left on the ground floor kept revealing the
+ * ground floor while the storey above was being played on.
+ *
+ * Smoke's own switch, read off a token it had vision enabled for:
+ *
+ *   com.battle-system.smoke/hasVision        true
+ *   com.battle-system.smoke/visionRange      "30"   (strings, not numbers)
+ *   com.battle-system.smoke/visionSourceRange, visionFallOff,
+ *   visionInAngle, visionOutAngle, visionDark
+ *
+ * Only `hasVision` is touched. The range and the angles are the GM's
+ * settings and are left exactly as they are, so nothing has to be put
+ * back except the switch itself.
+ */
+export const SMOKE_VISION_KEY = `${SMOKE_NS}/hasVision`;
+/* Our own mark, so only vision THIS turned off is turned back on. A
+ * token the GM gave no vision to must not acquire it by standing on the
+ * right floor. */
+export const VISION_OFF_KEY = "com.candlewickstudio.heightlayers/visionOffByFloor";
+
+export function planTokenVision(cfg, items, { heightOf }) {
+  const slot = activeFloorSlot(cfg.layers);
+  const activeHeight = slot === null ? null : cfg.layers[slot].heightCells;
+  const updates = [];
+  for (const it of items) {
+    const md = it.metadata;
+    if (!md) continue;
+    const ours = md[VISION_OFF_KEY] === true;
+    const has = md[SMOKE_VISION_KEY];
+    if (has === undefined && !ours) continue;        // not a vision token
+    // A floor's own height is what puts a token on it; a token above the
+    // floor being shown is not hidden by 6.3's strict >, but it should
+    // not be lighting the map either.
+    const onFloor = activeHeight !== null && heightOf(it) === activeHeight;
+    if (onFloor && ours) {
+      updates.push({ id: it.id, hasVision: true, restoring: true });
+    } else if (!onFloor && has === true && !ours) {
+      updates.push({ id: it.id, hasVision: false, restoring: false });
+    }
+  }
+  return updates;
+}

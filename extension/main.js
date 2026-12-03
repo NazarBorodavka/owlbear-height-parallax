@@ -46,7 +46,8 @@ import {
 import {
   SMOKE_ELEVATION_KEY, SMOKE_BACKUP_KEY, regionsForLayers, readRegions,
   mergeRegions, depthForSlot, activeFloorSlot, planWallPresence,
-  geometryPoints, ACTIVE_LAYER,
+  geometryPoints, ACTIVE_LAYER, planTokenVision,
+  SMOKE_VISION_KEY, VISION_OFF_KEY,
 } from "./smoke.mjs";
 import { PARALLAX_BASE_KEY, planParallax } from "./parallax.mjs";
 import { footprintPolygons } from "./footprint.mjs";
@@ -131,6 +132,7 @@ function adoptMetadata(meta) {
   void syncArtworkBinding();
   void syncVisibility();
   void syncWallActivation();
+  void syncTokenVision();
   void syncFogColour();
   void syncBuildingFog();
   updateParallaxLoop();
@@ -375,6 +377,7 @@ function onItemsChanged(items) {
   lastSignature = sig;
   void syncVisibility();
   void syncWallActivation();
+  void syncTokenVision();
   renderSelection();
 }
 
@@ -893,6 +896,42 @@ async function rebuildPlan() {
  * paths are the holes you have already explored. Clearing it makes the
  * paths BE the fog, which is what "only the rooms" needs.
  */
+/* Vision follows the floor too.
+ *
+ * Hiding a token was never enough: Smoke gives vision to anything
+ * flagged for it, seen or not, so a mini left downstairs kept revealing
+ * the ground floor while the storey above was being played on.
+ *
+ * Only Smoke's own `hasVision` switch is touched, and only on tokens
+ * this turned off -- marked as ours, so a token the GM gave no vision to
+ * never acquires it by standing on the right floor. Range and angles are
+ * the GM's settings and are left alone, so there is nothing else to
+ * restore.
+ */
+let applyingVision = false;
+
+async function syncTokenVision() {
+  if (!mayWriteVisibility() || applyingVision) return;
+  const updates = planTokenVision(cfg, allItems, { heightOf: itemHeight });
+  if (!updates.length) return;
+  const want = new Map(updates.map((u) => [u.id, u]));
+  applyingVision = true;
+  try {
+    await OBR.scene.items.updateItems([...want.keys()], (items) => {
+      for (const it of items) {
+        const u = want.get(it.id);
+        it.metadata[SMOKE_VISION_KEY] = u.hasVision;
+        if (u.restoring) delete it.metadata[VISION_OFF_KEY];
+        else it.metadata[VISION_OFF_KEY] = true;
+      }
+    });
+  } catch (e) {
+    setStatus(`Could not update token vision: ${describeError(e)}`, "bad");
+  } finally {
+    applyingVision = false;
+  }
+}
+
 /* Kept in step with the floor being shown, not pressed by hand: the
  * shape changes with the floor, so a button would be a button you had to
  * remember to press. */
