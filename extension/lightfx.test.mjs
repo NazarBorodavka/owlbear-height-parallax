@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import {
   parseLightColour, lightBrightness, lightRadius, seedFrom,
   geometrySegments, occludersFor, glowFor, planGlows, diffGlows,
-  GLOW_SKSL, MAX_OCCLUDERS, MAX_VIEWERS, viewersFor,
+  GLOW_SKSL, MAX_OCCLUDERS, MAX_VIEWERS, viewersFor, poolIsSeen,
   AMBIENT_SKSL, AMBIENT_BLEND, GLOW_BLEND, ambientColour, planAmbient,
 } from "./lightfx.mjs";
 import { LIGHT_KEY, defaultConfig, normaliseConfig } from "./config.mjs";
@@ -34,8 +34,9 @@ const lamp = (over = {}) => ({
  * lights nothing until somebody can see it -- the same rule Dynamic Fog
  * calls a secondary light. Without a viewer the honest answer to "what
  * does this lamp draw" is "nothing", which is correct and makes a poor
- * fixture for testing everything else. */
-const SEER = { x: 1100, y: 800, radius: 900 };
+ * fixture for testing everything else. No radius: a lit area is visible
+ * from any distance, so line of sight is the only test. */
+const SEER = { x: 1100, y: 800 };
 const seen = (over = {}) => ({ lighting: lighting(), dpi: 150, segments: [],
                                viewers: [SEER], ...over });
 
@@ -110,6 +111,17 @@ test("never more occluders than the shader has uniforms for", () => {
   assert.equal(occludersFor({ x: 0, y: 0 }, 1e6, segs).length, MAX_OCCLUDERS);
 });
 
+test("the cap is big enough for a real floor, which is the point", () => {
+  /* IT WAS TWELVE, and that was "windows do not block the light".
+   * When more than the cap are in reach the NEAREST win, which drops the
+   * far ones -- which is exactly where the window on the opposite wall
+   * of the room is. Measured against three real Dungeon Alchemist floors:
+   * 13, 16 and 16 blocking segments on the whole floor, with up to
+   * fifteen inside one lamp's radius. */
+  assert.ok(MAX_OCCLUDERS >= 20,
+            `a Dungeon Alchemist floor has ~16 segments; the cap is ${MAX_OCCLUDERS}`);
+});
+
 test("the glow is a box with the lamp at its middle", () => {
   const g = glowFor(lamp(), seen());
   // A standalone effect draws a rectangle from its position, so the
@@ -139,13 +151,18 @@ test("the file's colour is used, and a scene tint overrides it", () => {
   assert.ok(none.x > none.z);
 });
 
-test("switching shadows off stops the walls being sent at all", () => {
+test("switching shadows off stops the lamp casting, not the walls existing", () => {
+  /* Two features want the same segments: the lamp's own shadows, and the
+   * test for whether anyone can see the pixel. Switching the first off
+   * used to withhold the walls, which silently blinded the second. */
   const segs = [[{ x: 1000, y: 0 }, { x: 1000, y: 2000 }]];
-  const count = (sh) => glowFor(lamp(),
+  const u = (sh, name) => glowFor(lamp(),
     seen({ lighting: lighting({ shadows: sh }), segments: segs }))
-    .uniforms.find((u) => u.name === "segCount").value;
-  assert.equal(count(true), 1);
-  assert.equal(count(false), 0);
+    .uniforms.find((x) => x.name === name).value;
+  assert.equal(u(true, "segCount"), 1);
+  assert.equal(u(false, "segCount"), 1, "the walls are still sent");
+  assert.equal(u(true, "castShadows"), 1);
+  assert.equal(u(false, "castShadows"), 0, "the lamp just stops casting");
 });
 
 /* THE ONE THAT CATCHES A BLANK EFFECT.
@@ -336,9 +353,37 @@ test("a lamp nobody can see is not drawn at all", () => {
   // costs no shader time, which is what makes the per-pixel masking
   // affordable in the rooms that are lit.
   assert.equal(glowFor(lamp(), seen({ viewers: [] })), null);
+  // A wall right across the lamp, with the only viewer behind it.
   assert.equal(glowFor(lamp(), seen({
-    viewers: [{ x: 99999, y: 0, radius: 300 }],
-  })), null, "a token far away sees nothing here");
+    viewers: [{ x: 1000, y: 3000 }],
+    segments: [[{ x: -5000, y: 1500 }, { x: 5000, y: 1500 }]],
+  })), null, "a wall between them is a lamp nobody can see");
+});
+
+test("distance is not a reason to go out", () => {
+  /* The correction. A token's vision range governs what it REVEALS in
+   * the dark; a lit area is visible from any distance as long as nothing
+   * stands in the way. Reading the range meant a lamp two rooms down a
+   * clear corridor went out, which is not how seeing a light works. */
+  assert.ok(glowFor(lamp(), seen({ viewers: [{ x: 90000, y: 800 }] })),
+            "a viewer right across the map still sees it");
+  assert.equal(viewersFor({ x: 0, y: 0 }, 100,
+    [{ x: 1e6, y: 0 }]).length, 1, "and is kept, not filtered out");
+});
+
+test("a pool is seen if ANY of it is, not only its centre", () => {
+  /* A sconce round the corner of a doorway lights the corridor you are
+   * standing in. Gating on the lamp itself would switch that off. */
+  const centre = { x: 1000, y: 800 };
+  const looker = [{ x: 1000, y: 3000 }];
+  // A short wall between the two: the rays to the sides of the pool go
+  // around it, so part of the light is in view and the lamp is drawn.
+  const partial = [[{ x: 950, y: 2000 }, { x: 1050, y: 2000 }]];
+  assert.equal(poolIsSeen(centre, 600, looker, partial), true);
+  // A wall right across, with the whole pool behind it.
+  const full = [[{ x: -5000, y: 2000 }, { x: 5000, y: 2000 }]];
+  assert.equal(poolIsSeen(centre, 600, looker, full), false);
+  assert.equal(poolIsSeen(centre, 600, [], []), false, "nobody looking");
 });
 
 test("switching the rule off lights every lamp again", () => {
@@ -351,42 +396,32 @@ test("switching the rule off lights every lamp again", () => {
   assert.equal(g.uniforms.find((u) => u.name === "viewerCount").value, 0);
 });
 
-test("a viewer's sight only has to REACH the lamp, not stand in it", () => {
-  // A token in a doorway lighting the room beyond is the normal case, so
-  // the test is on whether its vision reaches the pool -- not on whether
-  // the token is inside it.
-  const radius = 600;                            // 4 cells at dpi 150
-  const centre = { x: 1000, y: 800 };
-  const just = viewersFor(centre, radius, [{ x: 1000 + 1000, y: 800, radius: 500 }]);
-  assert.equal(just.length, 1, "600 + 500 reaches 1000 away");
-  const not = viewersFor(centre, radius, [{ x: 1000 + 1200, y: 800, radius: 500 }]);
-  assert.equal(not.length, 0);
-});
-
 test("viewers arrive in the box's coordinates, nearest first", () => {
-  const near = { x: 1000, y: 800, radius: 400 };
-  const far = { x: 1300, y: 800, radius: 400 };
+  const near = { x: 1000, y: 800 };
+  const far = { x: 1300, y: 800 };
   const v = viewersFor({ x: 1000, y: 800 }, 600, [far, near]);
   assert.equal(v[0].x, 600, "the lamp's own position, box-local");
   assert.ok(v[0].x < v[1].x, "nearest first");
 });
 
-test("never more viewers than the shader has uniforms for", () => {
-  const many = Array.from({ length: 10 },
-    (_, i) => ({ x: 1000 + i, y: 800, radius: 900 }));
+test("a whole party fits, and every slot is passed", () => {
+  // Seven is a table. Past that the nearest seven win.
+  assert.equal(MAX_VIEWERS, 7);
+  const many = Array.from({ length: 12 }, (_, i) => ({ x: 1000 + i, y: 800 }));
   assert.equal(viewersFor({ x: 1000, y: 800 }, 600, many).length, MAX_VIEWERS);
-  // ...and every slot is still passed, used or not, or the shader reads
-  // an unset uniform.
+  // Every slot is still passed, used or not, or the shader reads an
+  // unset uniform and the lamp silently goes black.
   const g = glowFor(lamp(), seen({ viewers: many }));
   for (let i = 0; i < MAX_VIEWERS; i++) {
     assert.ok(g.uniforms.find((u) => u.name === `viewer${i}`), `viewer${i}`);
   }
+  assert.equal(g.uniforms.find((u) => u.name === "viewerCount").value, 7);
 });
 
-test("a viewer with no usable range is ignored, not treated as blind", () => {
-  for (const bad of [0, -1, NaN, undefined]) {
+test("a viewer with no usable position is ignored, not treated as blind", () => {
+  for (const bad of [NaN, undefined, null]) {
     assert.deepEqual(viewersFor({ x: 0, y: 0 }, 100,
-      [{ x: 0, y: 0, radius: bad }]), [], JSON.stringify(bad));
+      [{ x: bad, y: 0 }]), [], JSON.stringify(bad));
   }
 });
 
@@ -397,7 +432,7 @@ test("a token walking past a lamp is an update, not a rebuild", () => {
    * dozen shaders to express that would be absurd. */
   const first = diffGlows(planGlows([lamp()], seen()), new Map());
   const moved = diffGlows(planGlows([lamp()], seen({
-    viewers: [{ ...SEER, x: SEER.x + 40 }],
+    viewers: [{ x: SEER.x + 40, y: SEER.y }],
   })), first.next);
   assert.deepEqual(moved.update.map((g) => g.of), ["lamp-1"]);
   assert.deepEqual(moved.add, []);

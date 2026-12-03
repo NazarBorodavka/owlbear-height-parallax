@@ -20,9 +20,7 @@ import OBR, { buildEffect } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sd
 import {
   CONFIG_KEY, LIGHT_KEY, WALL_KEY, defaultConfig, normaliseConfig,
 } from "./config.mjs";
-import {
-  activeFloorSlot, SMOKE_VISION_KEY, SMOKE_VISION_KEYS,
-} from "./smoke.mjs";
+import { activeFloorSlot, SMOKE_VISION_KEY } from "./smoke.mjs";
 import {
   GLOW_SKSL, GLOW_CHANNEL, GLOW_BLEND, AMBIENT_SKSL, AMBIENT_BLEND,
   planGlows, planAmbient, diffGlows, geometrySegments,
@@ -47,7 +45,6 @@ const Z = { ambient: 0, glow: 1 };
 let cfg = defaultConfig();
 let items = [];
 let dpi = 150;
-let feetPerCell = 5;          // for reading Smoke's vision range
 let shown = new Map();        // marker id -> the plan it is drawn from
 let effectOf = new Map();     // marker id -> the local effect's own id
 let lastSig = null;
@@ -104,9 +101,11 @@ async function readMapRect(mapIds) {
  * off for anything that is not on the floor being shown, so reading that
  * flag gets the floor filtering for free.
  *
- * The range is Smoke's, in feet, as a string. Feet are not scene units,
- * so they go through the grid: a token that sees 30 feet on a 5-foot
- * grid sees six cells, and a cell is `dpi` units.
+ * ITS RANGE IS NOT READ, and used to be. A token's vision range governs
+ * what that token REVEALS in the dark; a lit area is visible from any
+ * distance as long as nothing stands in the way. Reading the range meant
+ * a lamp two rooms down a clear corridor went out, which is not how
+ * seeing a light works.
  *
  * LAMPS ARE EXCLUDED. With emission switched on a lamp carries
  * `hasVision` itself, and a lamp counted as a viewer would see itself --
@@ -119,14 +118,7 @@ function viewersFromItems() {
     if (!md || md[LIGHT_KEY] !== undefined) continue;   // a lamp, not a looker
     if (md[SMOKE_VISION_KEY] !== true) continue;
     if (!it.position) continue;
-    const feet = parseFloat(md[SMOKE_VISION_KEYS.range]);
-    const cells = Number.isFinite(feet) && feet > 0
-      ? feet / Math.max(1, feetPerCell)
-      // No range set means Smoke's own default, which is unlimited sight
-      // on this floor. A finite stand-in keeps the shader's arithmetic
-      // sane; it is far larger than any room.
-      : 60;
-    out.push({ x: it.position.x, y: it.position.y, radius: cells * dpi });
+    out.push({ x: it.position.x, y: it.position.y });
   }
   return out;
 }
@@ -147,7 +139,11 @@ function current() {
     markers,
     mapIds: items.filter((it) => it.layer === "MAP" && it.visible !== false)
       .map((it) => it.id),
-    segments: layer && cfg.lighting.shadows
+    /* Supplied whatever the shadow switch says: the lamp's own shadows
+     * and the "only what a token can see" test are two features wanting
+     * the same dozen segments, and `castShadows` is what turns the first
+     * one off. */
+    segments: layer
       ? geometrySegments(layer.geometry,
                          { windowsBlockLight: cfg.lighting.windowsBlockLight })
       : [],
@@ -171,8 +167,7 @@ function signature({ markers, segments, mapIds, viewers }) {
    * of a cell is far below what a shadow edge resolves to. */
   s += "|";
   for (const v of viewers) {
-    s += `${Math.round(v.x / 10)},${Math.round(v.y / 10)},`
-       + `${Math.round(v.radius)};`;
+    s += `${Math.round(v.x / 10)},${Math.round(v.y / 10)};`;
   }
   return s;
 }
@@ -278,11 +273,6 @@ function forget() {
 async function load() {
   try {
     dpi = await OBR.scene.grid.getDpi();
-    try {
-      const scale = await OBR.scene.grid.getScale();
-      const n = scale && scale.parsed && scale.parsed.multiplier;
-      if (Number.isFinite(n) && n > 0) feetPerCell = n;
-    } catch { /* keep the 5-foot default */ }
     cfg = normaliseConfig((await OBR.scene.getMetadata())[CONFIG_KEY]);
     items = await OBR.scene.items.getItems();
   } catch {

@@ -519,20 +519,32 @@ lights only the part of its pool that token can see. This is what Dynamic
 Fog calls a *secondary* light, and without it an unexplored building
 glows room by room through the fog and gives away its own floor plan.
 
+**Distance does not come into it.** A token's vision range governs what
+that token *reveals* in the dark; a lit area is visible from any distance
+as long as nothing stands in the way — you can see a lit window from
+across a field. An earlier version did read the range, and the result was
+a lamp two rooms down a clear corridor going out, which is not how seeing
+a light works. The only test is line of sight, which is also what Dynamic
+Fog does with a secondary light. Up to seven viewers, which is a table.
+
 It is done in two stages, because the cheap one handles the common case:
 
-* **In JavaScript**, a lamp no viewer's sight can reach is not drawn at
-  all — no effect is created, so an unexplored building costs nothing.
+* **In JavaScript**, a lamp with no part of its pool in anybody's line of
+  sight is not drawn at all — no effect is created, so an unexplored
+  building costs nothing. Sampled at the lamp and on a ring around it,
+  not at the lamp alone: a sconce round the corner of a doorway lights
+  the corridor you are standing in, and gating on the lamp itself would
+  switch that off.
 * **In the shader**, for a lamp that *is* visible, each pixel is tested
-  against up to three viewers: in range, and with an unobstructed line
-  through the same wall segments the lamp is shadowed by. The distance
-  test runs first and returns early, which is what makes it affordable —
-  it is a subtract and a dot where the ray test is twelve line
-  intersections.
+  against each viewer in turn, stopping at the first that has it. One
+  viewer is the common case and seven is the budget, and in a lit room
+  the first usually answers.
 
-The edge of a viewer's sight is faded rather than cut, because a hard cut
-draws a crisp circle of lamplight centred on the *token*, which looks
-like a bug in a way that a soft one does not.
+What pays for seven viewers is one line before them: everything the lamp
+itself decides — falloff, flicker, its own wall shadows — is computed
+first, and a pixel the lamp does not light returns immediately. Most of a
+glow's box is outer tail or shadow, and asking seven viewers about a
+guaranteed zero is seven rays through twenty walls for nothing.
 
 Switching it off lights every lamp on the floor regardless. The panel
 distinguishes "nothing is lit" from "nothing is lit *yet*", because from
@@ -552,6 +564,22 @@ window, not a hole — which meant a window always blocked the glow with no
 way to say otherwise. An open doorway is different and always lets light
 through either way: it is a gap, and a shadow lying across a doorway is
 exactly the artefact that gives the whole thing away.
+
+**The toggle was not enough on its own**, and the reason is worth
+recording. Light went through windows anyway, because at most twelve wall
+segments were handed to each lamp's shader and when more than that are
+within reach the *nearest* win — dropping the far ones, which is exactly
+where the window on the opposite wall of the room is. Twelve had been
+guessed at as "a room and its doorways". Measured against three real
+Dungeon Alchemist floors it is wrong: they carry 13, 16 and 16 blocking
+segments *in total*, with up to fifteen inside one lamp's radius. The cap
+is twenty, which covers a floor outright, and the panel says so — it is
+the one number here that can silently drop a wall you can see on the map.
+
+A related confusion, also fixed: switching the lamp's own shadows off used
+to withhold the wall segments entirely, which silently blinded the
+visibility test above. The walls are now always supplied and a separate
+flag tells the lamp whether to cast.
 
 Owning the shader also means owning the occlusion. The floor's wall
 segments are already kept in the save format, so the nearest twelve are

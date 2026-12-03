@@ -261,7 +261,12 @@ export function defaultConfig() {
        * ever been in it, so an unexplored building glows room by room
        * through the fog and gives away its own floor plan. With it on, a
        * lamp waits until a token with vision has line of sight to it --
-       * which is what Dynamic Fog calls a secondary light. */
+       * which is what Dynamic Fog calls a secondary light.
+       *
+       * LINE OF SIGHT ONLY, not range. A token's vision range governs
+       * what that token reveals in the dark; a lit area is visible from
+       * any distance as long as nothing stands in the way. You can see a
+       * lit window from across a field. */
       seenOnly: true,
     },
     projector: {

@@ -52,7 +52,7 @@ import {
 import { PARALLAX_BASE_KEY, planParallax } from "./parallax.mjs";
 import { footprintPolygons, fogCommands } from "./footprint.mjs";
 import {
-  GLOW_CHANNEL, lightRadius, lightBrightness, parseLightColour,
+  GLOW_CHANNEL, MAX_OCCLUDERS, lightRadius, lightBrightness, parseLightColour,
 } from "./lightfx.mjs";
 
 /* Replaced with a content hash by tools/build-manifest.mjs, and shown in
@@ -1547,6 +1547,18 @@ function renderLighting() {
         : "Light passes through windows, so a lit room shows at its windows "
           + "from outside. Open doorways always let light through either way.";
       body.append(winNote);
+
+      /* Said out loud because it was the actual cause of "windows do not
+       * block the light", and because it is the one number here that can
+       * silently drop a wall the GM can see on the map. */
+      const capNote = document.createElement("p");
+      capNote.className = "note";
+      capNote.textContent = `Up to ${MAX_OCCLUDERS} wall segments shadow one `
+        + `lamp, nearest first. A Dungeon Alchemist floor has around sixteen `
+        + `altogether, so nothing is normally left out - which was not true `
+        + `when the limit was twelve, and was why a window across the room `
+        + `let light through.`;
+      body.append(capNote);
     }
 
     const seenRow = document.createElement("div");

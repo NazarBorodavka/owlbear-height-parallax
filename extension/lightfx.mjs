@@ -37,11 +37,18 @@ import { LIGHT_KEY } from "./config.mjs";
  * The shader cannot loop over a uniform ARRAY -- the SDK's Uniform value
  * is a single number, Vector2, Vector3 or Matrix, with no array form --
  * so every occluder is its own pair of uniforms and the loop is unrolled
- * into generated source. That makes this a real cost: the generated
- * shader grows with it, and each segment is tested three times per pixel
- * for the penumbra. Twelve covers a room and its doorways, which is what
- * a lamp's reach actually contains. */
-export const MAX_OCCLUDERS = 12;
+ * into generated source. That makes this a real cost: the shader grows
+ * with it, and each segment is tested three times per pixel.
+ *
+ * IT WAS TWELVE, and that was the bug behind "windows do not block the
+ * light". Twelve was guessed at as "a room and its doorways", and when
+ * more than that are within a lamp's reach the NEAREST twelve win --
+ * which drops the far ones, which is exactly where the window on the
+ * opposite wall of the room is. Measured against three real Dungeon
+ * Alchemist floors: 13, 16 and 16 blocking segments on the whole floor,
+ * with up to fifteen inside one lamp's radius. Twenty covers a floor
+ * outright, so nothing is dropped and the question does not arise. */
+export const MAX_OCCLUDERS = 20;
 
 /* How the background page tells the panel whether the glow is actually
  * running. "The lamps are not glowing" has several causes that look
@@ -56,15 +63,9 @@ export const GLOW_CHANNEL = "com.candlewickstudio.heightlayers/glow";
  * -- so a pixel the wall only half blocks comes out half lit. */
 const PENUMBRA = 0.035;
 
-/* How many pairs of eyes one lamp's pool can be masked by.
- *
- * Same constraint as the occluders -- no uniform arrays, so each viewer
- * is a uniform and the test is unrolled -- but a tighter budget, because
- * every viewer costs another ray through every occluder. Three is a party
- * split across one lamp's reach, which is already an unusual amount of
- * light to be standing in. Beyond that the nearest three win, and a
- * fourth standing with them changes nothing anybody can see. */
-export const MAX_VIEWERS = 3;
+/* How many pairs of eyes one lamp's pool can be masked by. A party of
+ * seven, which is a table, and past that the nearest seven win. */
+export const MAX_VIEWERS = 7;
 
 /* A Universal VTT colour.
  *
@@ -283,11 +284,11 @@ function uniformBlock() {
   for (let i = 0; i < MAX_OCCLUDERS; i++) {
     segs.push(`uniform vec2 segA${i};\nuniform vec2 segB${i};`);
   }
-  // xy is where the eyes are, z is how far they see -- packed into one
-  // vec3 because every uniform is a separate declaration and a separate
-  // line of generated shader.
+  // Just where the eyes are. Range used to be packed in alongside and
+  // is gone: a lit area is visible from any distance, so the only test
+  // is line of sight.
   const views = [];
-  for (let i = 0; i < MAX_VIEWERS; i++) views.push(`uniform vec3 viewer${i};`);
+  for (let i = 0; i < MAX_VIEWERS; i++) views.push(`uniform vec2 viewer${i};`);
   return `
 uniform vec2 size;
 uniform float time;
@@ -298,6 +299,7 @@ uniform float flicker;
 uniform float rate;
 uniform float seed;
 uniform float segCount;
+uniform float castShadows;
 uniform float viewerCount;
 ${segs.join("\n")}
 ${views.join("\n")}
@@ -390,9 +392,15 @@ half4 main(float2 coord) {
 
   /* Three rays for a penumbra: a pixel only one of them reaches comes
    * out a third lit, which is enough to take the staircase off a
-   * shadow's edge without tracing a fan of them. */
+   * shadow's edge without tracing a fan of them.
+   *
+   * Gated on its OWN flag rather than on whether there are walls to
+   * test. The walls are supplied either way, because switching the
+   * lamp's shadows off should not also blind the visibility test below
+   * -- those are two different features that happen to want the same
+   * dozen line segments. */
   float lit = 1.0;
-  if (segCount > 0.5) {
+  if (castShadows > 0.5 && segCount > 0.5) {
     vec2 dir = dist > 0.001 ? v / dist : vec2(1.0, 0.0);
     vec2 perp = vec2(-dir.y, dir.x) * R * ${PENUMBRA};
     /* The ray starts just off the flame. A sconce sits ON the wall it is
@@ -409,7 +417,16 @@ half4 main(float2 coord) {
     + flicker * (wobble(time * rate + seed) - 0.5) * 1.1
     + flicker * 0.18 * sin(time * rate * 6.7 + seed * 11.0);
 
-  float x = brightness * fall * max(f, 0.0) * lit * seenBy(coord);
+  /* EVERYTHING THE LAMP ITSELF DECIDES, FIRST, and give up here if it
+   * comes to nothing. Most of a glow's box is outer tail or the lamp's
+   * own shadow, and a pixel the lamp does not light cannot be made
+   * brighter by somebody looking at it -- so asking seven viewers about
+   * it is seven rays through twenty walls for a guaranteed zero. This
+   * one line is what pays for the viewer budget. */
+  float own = brightness * fall * max(f, 0.0) * lit;
+  if (own < 0.003) return vec4(0.0);
+
+  float x = own * seenBy(coord);
 
   /* A SOFT KNEE, not a clamp. The other half of the hard edge: a bright
    * lamp spent its whole centre pinned at 1.0 by the clamp, so the pool
@@ -447,21 +464,15 @@ half4 main(float2 coord) {
 function seenFn() {
   const tests = [];
   for (let i = 0; i < MAX_VIEWERS; i++) {
-    tests.push(`  if (viewerCount > ${i}.5) `
-      + `seen = max(seen, viewerSees(viewer${i}, p));`);
+    /* Gated on `seen` as well as on the count, so that the moment one
+     * pair of eyes has the pixel the rest are not asked. One viewer is
+     * the common case and seven is the budget, and in a lit room the
+     * first one usually answers -- which is what keeps seven affordable
+     * when each one costs a ray through every occluder. */
+    tests.push(`  if (seen < 0.5 && viewerCount > ${i}.5) `
+      + `seen = 1.0 - rayBlocked(viewer${i}, p);`);
   }
   return `
-float viewerSees(vec3 v, vec2 p) {
-  float dv = distance(p, v.xy);
-  if (dv > v.z) return 0.0;
-  /* Faded at the limit of sight rather than cut off there. A hard cut
-   * draws a crisp circle of lamplight centred on the TOKEN, which looks
-   * like a bug in a way that a soft one does not. */
-  float edge = 1.0 - smoothstep(v.z * 0.8, v.z, dv);
-  if (edge <= 0.0) return 0.0;
-  return edge * (1.0 - rayBlocked(v.xy, p));
-}
-
 float seenBy(vec2 p) {
   if (viewerCount < 0.5) return 1.0;
   float seen = 0.0;
@@ -483,26 +494,70 @@ export const GLOW_SKSL =
  * `marker` is the live scene item, so a lamp the GM dragged somewhere
  * better glows where it now is rather than where the file put it.
  */
-/* The eyes that can reach into this lamp's pool, nearest first, in the
+/* The eyes that could see into this lamp's pool, nearest first, in the
  * glow box's own coordinates -- the same space the occluders are in, and
  * the space the shader works in.
  *
- * `viewers` are in scene units: { x, y, radius }, one per token the fog
- * extension gives vision to. A viewer standing well outside the box can
- * still see into it, so the filter is on whether its SIGHT reaches the
- * box rather than on whether it stands in it. */
+ * RANGE DOES NOT COME INTO IT. It used to: a viewer had to be within its
+ * own vision radius of the pool, and its sight faded out at that radius.
+ * That is wrong, and wrong in a way that matters at a table -- you can
+ * see a lit window from across a field. A token's vision range governs
+ * what that token REVEALS in the dark; a lit area is visible from any
+ * distance as long as nothing stands in the way. So the only test is
+ * line of sight, which is also what Dynamic Fog does with a secondary
+ * light.
+ *
+ * Dropping it makes a viewer a plain position rather than a position and
+ * a radius, which is a vec2 in the shader instead of a vec3 and one
+ * fewer thing to get the units of wrong.
+ */
 export function viewersFor(centre, radius, viewers, max = MAX_VIEWERS) {
   const near = [];
   for (const v of viewers || []) {
-    if (![v.x, v.y, v.radius].every(Number.isFinite) || !(v.radius > 0)) continue;
-    const d = Math.hypot(v.x - centre.x, v.y - centre.y);
-    if (d > v.radius + radius) continue;      // its sight cannot reach
-    near.push({ d, v });
+    if (![v.x, v.y].every(Number.isFinite)) continue;
+    near.push({ d: Math.hypot(v.x - centre.x, v.y - centre.y), v });
   }
   near.sort((a, b) => a.d - b.d);
   const ox = centre.x - radius, oy = centre.y - radius;
-  return near.slice(0, max)
-    .map(({ v }) => ({ x: v.x - ox, y: v.y - oy, radius: v.radius }));
+  return near.slice(0, max).map(({ v }) => ({ x: v.x - ox, y: v.y - oy }));
+}
+
+/* Does anything stand between these two points? The same segment
+ * crossing the shader does, in JavaScript, so a lamp nobody can see at
+ * all can be skipped before a shader is ever built for it. */
+function blocked(p0, p1, segments) {
+  const rx = p1.x - p0.x, ry = p1.y - p0.y;
+  for (const [a, b] of segments) {
+    const sx = b.x - a.x, sy = b.y - a.y;
+    const denom = rx * sy - ry * sx;
+    if (Math.abs(denom) < 1e-9) continue;
+    const dx = a.x - p0.x, dy = a.y - p0.y;
+    const t = (dx * sy - dy * sx) / denom;
+    const u = (dx * ry - dy * rx) / denom;
+    if (t > 0 && t < 1 && u > 0 && u < 1) return true;
+  }
+  return false;
+}
+
+/* Can any of them see any part of this pool?
+ *
+ * Sampled rather than tested at the lamp's centre alone, because a lamp
+ * can be out of sight while its light is not: a sconce round the corner
+ * of a doorway lights the corridor you are standing in, and gating on
+ * the lamp itself would switch that off. The ring is at six tenths of
+ * the radius, where there is still light worth seeing. */
+export function poolIsSeen(centre, radius, viewers, segments) {
+  if (!viewers.length) return false;
+  const points = [centre];
+  for (let i = 0; i < 8; i++) {
+    const th = (i / 8) * Math.PI * 2;
+    points.push({ x: centre.x + Math.cos(th) * radius * 0.6,
+                  y: centre.y + Math.sin(th) * radius * 0.6 });
+  }
+  for (const v of viewers) {
+    for (const p of points) if (!blocked(v, p, segments)) return true;
+  }
+  return false;
 }
 
 export function glowFor(marker, { lighting, dpi, segments = [], viewers = [] }) {
@@ -514,19 +569,21 @@ export function glowFor(marker, { lighting, dpi, segments = [], viewers = [] }) 
 
   const centre = { x: marker.position.x, y: marker.position.y };
 
-  /* THE PRE-GATE. When the lamp is only to show where somebody can see,
-   * and nobody's sight reaches it at all, there is nothing to draw --
-   * so the effect is not created rather than created and masked to
-   * nothing. An unexplored building costs no shader time at all, which
-   * is the common case and the whole reason this is affordable. */
-  const seen = lighting.seenOnly
-    ? viewersFor(centre, radius, viewers) : [];
-  if (lighting.seenOnly && !seen.length) return null;
-
   const rgb = (lighting.tint ? parseLightColour(lighting.tint) : null)
     || parseLightColour(spec.color) || WARM;
-  const occ = lighting.shadows
-    ? occludersFor(centre, radius, segments) : [];
+  // Always computed, even with the lamp's own shadows switched off: the
+  // visibility test needs the same walls, and that is a separate switch.
+  const occ = occludersFor(centre, radius, segments);
+
+  /* THE PRE-GATE. When the lamp is only to show where somebody can see,
+   * and no part of its pool is in anybody's line of sight, there is
+   * nothing to draw -- so no effect is created, rather than one created
+   * and then masked to nothing. An unexplored building costs no shader
+   * time at all, which is the common case and most of why seven viewers
+   * per lamp is affordable at all. */
+  const seen = lighting.seenOnly ? viewersFor(centre, radius, viewers) : [];
+  if (lighting.seenOnly
+      && !poolIsSeen(centre, radius, viewers, segments)) return null;
 
   const uniforms = [
     { name: "tint", value: { x: rgb.r, y: rgb.g, z: rgb.b } },
@@ -537,6 +594,7 @@ export function glowFor(marker, { lighting, dpi, segments = [], viewers = [] }) 
     { name: "rate", value: 2.2 * lighting.speed },
     { name: "seed", value: seedFrom(marker.id) },
     { name: "segCount", value: occ.length },
+    { name: "castShadows", value: lighting.shadows ? 1 : 0 },
     // Zero means "nobody is masking this", which the shader reads as
     // fully seen -- so switching the setting off needs no other change.
     { name: "viewerCount", value: seen.length },
@@ -549,8 +607,7 @@ export function glowFor(marker, { lighting, dpi, segments = [], viewers = [] }) 
   for (let i = 0; i < MAX_VIEWERS; i++) {
     const v = seen[i];
     uniforms.push({ name: `viewer${i}`,
-                    value: v ? { x: v.x, y: v.y, z: v.radius }
-                             : { x: 0, y: 0, z: 0 } });
+                    value: v ? { x: v.x, y: v.y } : { x: 0, y: 0 } });
   }
 
   return {
