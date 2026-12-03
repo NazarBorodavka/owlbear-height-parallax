@@ -153,8 +153,15 @@ export function planWallPresence(cfg, items, { wallKey }) {
     const stamp = it.metadata && it.metadata[wallKey];
     if (!stamp) continue;
     if (stamp.layer !== active) { remove.push(it.id); continue; }
-    if (stamp.kind === "light") lamps++;
-    else walls++;
+    if (stamp.kind === "light") { lamps++; continue; }
+    /* A wall built for the OTHER fog extension is as useless as a wall
+     * on the wrong floor, so it goes the same way: deleted, and rebuilt
+     * from the stored geometry in the format now wanted. This is what
+     * makes the dropdown a switch rather than a reason to re-import.
+     * An item from before the stamp carried a format is a Smoke one,
+     * because that is all there was. */
+    if ((stamp.for || "smoke") !== cfg.fogSystem) { remove.push(it.id); continue; }
+    walls++;
   }
   const layer = active === null ? null : cfg.layers[active];
   const geometry = layer && Array.isArray(layer.geometry) ? layer.geometry : [];
@@ -207,28 +214,67 @@ export const SMOKE_VISION_KEYS = {
   outAngle: `${SMOKE_NS}/visionOutAngle`,
   dark: `${SMOKE_NS}/visionDark`,
 };
-/* The official Dynamic Fog extension's light. Kept only so it can be
- * REMOVED: a lamp imported by an earlier build carries this key, and
- * leaving it behind is what made the lamps light the whole building
- * through its walls -- Dynamic Fog reads Dynamic Fog's walls, and this
- * extension writes Smoke's. Never written. */
-export const STALE_FOG_LIGHT_KEY = "rodeo.owlbear.dynamic-fog/light";
-
-/* Whether each lamp should currently be EMITTING, and in whose format.
+/* ------------------------------------------------------------------ */
+/* The official Dynamic Fog                                            */
+/* ------------------------------------------------------------------ */
+/* A different division of labour from Smoke's, not a different spelling
+ * of it. Dynamic Fog derives its WALLS from the native Owlbear fog
+ * shapes -- a PATH on the FOG layer, which is what the fog tool draws --
+ * and it has a real lighting system of its own:
  *
- * Separated from building the lamp because it has to be changeable
- * without rebuilding it. Emission is a switch in the panel, and a switch
- * whose effect only arrives on the next floor change is not a switch --
- * it reads as broken. So the marker carries only what it is (its reach,
- * brightness and colour) and this decides, every pass, what it does.
+ *   attenuationRadius  the reach, in scene units
+ *   sourceRadius       how big the flame is, which softens its shadows
+ *   falloff            0 a hard edge, 1 a blurred one
+ *   inner/outerAngle   360/360 for a lamp, less for a cone
+ *   lightType          PRIMARY or SECONDARY
  *
- * It is also the one place that knows a lamp must stop emitting when its
- * floor is not the one being shown. The lamp is given its floor's height,
- * so planTokenVision already treats it exactly like a mini standing
- * there.
+ * PRIMARY and SECONDARY are the reason this mode is worth having. From
+ * its own documentation: "A primary light is a regular shadow casting
+ * light that when visible will always cut away from the fog. A secondary
+ * light however only affects fog that can be seen by a primary light."
+ *
+ * A token's vision is a primary light. A lamp is a secondary one. Which
+ * means the rule this extension spent a shader implementing -- a lamp
+ * lights its room only once somebody with vision can see it -- is a
+ * single field here, done by the extension whose job it is, with no
+ * occluder budget and no ray tracing. In this mode the light and its
+ * occlusion are Dynamic Fog's work and only the flicker is ours.
  */
-export function planLampEmission(cfg, items, { lightKey, wallKey,
-                                               feetPerCell = 5 }) {
+export const FOG_LIGHT_KEY = "rodeo.owlbear.dynamic-fog/light";
+export const FOG_DOORS_KEY = "rodeo.owlbear.dynamic-fog/doors";
+
+/* What marks an item as able to SEE, in each system. Smoke has a switch;
+ * Dynamic Fog has a primary light. */
+export function isVisionSource(item, fogSystem) {
+  const md = (item && item.metadata) || {};
+  if (fogSystem === "fog") {
+    const l = md[FOG_LIGHT_KEY];
+    return !!l && l.lightType !== "SECONDARY";
+  }
+  return md[SMOKE_VISION_KEY] === true;
+}
+
+/* The light a lamp should carry under Dynamic Fog. SECONDARY on purpose:
+ * that is the field that makes it wait for somebody to be able to see
+ * it. */
+export function fogLightFor(spec, dpi, radiusMult = 1) {
+  const cells = Number.isFinite(spec.range) && spec.range > 0 ? spec.range : 1;
+  return {
+    attenuationRadius: Math.max(1, cells * dpi * radiusMult),
+    sourceRadius: 0,
+    // Blurred rather than hard: a lamp with a crisp edge reads as a
+    // painted circle, which is the same mistake the shader's falloff
+    // made before it was smoothed.
+    falloff: 0.5,
+    innerAngle: 360,
+    outerAngle: 360,
+    lightType: "SECONDARY",
+  };
+}
+
+export function planLampEmission(cfg, items, { lightKey, wallKey, dpi = 150,
+                                               feetPerCell = 5,
+                                               radiusMult = 1 }) {
   const active = activeFloorSlot(cfg.layers);
   const { emit } = cfg.lighting;
   const updates = [];
@@ -243,8 +289,12 @@ export function planLampEmission(cfg, items, { lightKey, wallKey,
     const spec = md[lightKey];
     const set = {};
     const unset = [];
+    const smoke = cfg.fogSystem !== "fog";
 
-    if (on) {
+    if (on && smoke) {
+      /* Smoke has no lamps, only vision -- so a lamp becomes a vision
+       * source, in the shape read off a token Smoke had vision enabled
+       * for. Every value a string, as Smoke writes them. */
       set[SMOKE_VISION_KEY] = true;
       set[SMOKE_VISION_KEYS.range] =
         String(Math.max(1, Math.round((spec.range || 1) * feetPerCell)));
@@ -257,8 +307,15 @@ export function planLampEmission(cfg, items, { lightKey, wallKey,
       unset.push(SMOKE_VISION_KEY, ...Object.values(SMOKE_VISION_KEYS));
     }
 
-    // Always stripped, never written. See STALE_FOG_LIGHT_KEY.
-    unset.push(STALE_FOG_LIGHT_KEY);
+    if (on && !smoke) {
+      /* Dynamic Fog HAS lamps, so it gets a lamp: its own light, marked
+       * secondary, which is the field that makes it wait until a token
+       * with vision can see it. No shader of ours is involved in that
+       * decision, and nothing is capped or approximated. */
+      set[FOG_LIGHT_KEY] = fogLightFor(spec, dpi, radiusMult);
+    } else {
+      unset.push(FOG_LIGHT_KEY);
+    }
 
     /* Only report a lamp whose metadata would actually change. Every
      * update is a scene write echoed to every client, and this runs on
@@ -276,24 +333,52 @@ export function planLampEmission(cfg, items, { lightKey, wallKey,
  * right floor. */
 export const VISION_OFF_KEY = "com.candlewickstudio.heightlayers/visionOffByFloor";
 
-export function planTokenVision(cfg, items, { heightOf }) {
+export function planTokenVision(cfg, items, { heightOf, lightKey }) {
   const slot = activeFloorSlot(cfg.layers);
   const activeHeight = slot === null ? null : cfg.layers[slot].heightCells;
+  const smoke = cfg.fogSystem !== "fog";
   const updates = [];
   for (const it of items) {
     const md = it.metadata;
     if (!md) continue;
-    const ours = md[VISION_OFF_KEY] === true;
-    const has = md[SMOKE_VISION_KEY];
-    if (has === undefined && !ours) continue;        // not a vision token
-    // A floor's own height is what puts a token on it; a token above the
-    // floor being shown is not hidden by 6.3's strict >, but it should
-    // not be lighting the map either.
+    /* A lamp is not a token, and planLampEmission already owns whether
+     * it emits. Without this the two passes fight over the same keys. */
+    if (lightKey && md[lightKey] !== undefined) continue;
+
+    /* A floor's own height is what puts a token on it; a token above the
+     * floor being shown is not hidden by 6.3's strict >, but it should
+     * not be lighting the map either. */
     const onFloor = activeHeight !== null && heightOf(it) === activeHeight;
+    const parked = md[VISION_OFF_KEY];
+    const ours = parked !== undefined;
+
+    if (smoke) {
+      const has = md[SMOKE_VISION_KEY];
+      if (has === undefined && !ours) continue;      // not a vision token
+      if (onFloor && ours) {
+        updates.push({ id: it.id, set: { [SMOKE_VISION_KEY]: true },
+                       unset: [VISION_OFF_KEY] });
+      } else if (!onFloor && has === true && !ours) {
+        updates.push({ id: it.id,
+                       set: { [SMOKE_VISION_KEY]: false, [VISION_OFF_KEY]: true },
+                       unset: [] });
+      }
+      continue;
+    }
+
+    /* Dynamic Fog has no switch -- vision IS the light -- so the light
+     * is taken away and PARKED under our own key, and handed back when
+     * its floor comes up. Parking the value rather than reconstructing
+     * one matters: the GM's range, angle and edge settings are in there
+     * and must come back exactly as they were. */
+    const light = md[FOG_LIGHT_KEY];
+    if (light === undefined && !ours) continue;
     if (onFloor && ours) {
-      updates.push({ id: it.id, hasVision: true, restoring: true });
-    } else if (!onFloor && has === true && !ours) {
-      updates.push({ id: it.id, hasVision: false, restoring: false });
+      updates.push({ id: it.id, set: { [FOG_LIGHT_KEY]: parked },
+                     unset: [VISION_OFF_KEY] });
+    } else if (!onFloor && light !== undefined && !ours) {
+      updates.push({ id: it.id, set: { [VISION_OFF_KEY]: light },
+                     unset: [FOG_LIGHT_KEY] });
     }
   }
   return updates;

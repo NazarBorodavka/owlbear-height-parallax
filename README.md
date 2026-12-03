@@ -346,20 +346,46 @@ item types — vision is supplied by an extension reading ordinary
 drawables, so walls and lamps are whatever a fog extension reads, and the
 two common ones read entirely different things.
 
-**Everything goes through Smoke & Spectre** — fog of war, line of sight
-and the lamps. There is no setting.
+**One dropdown, at the top of *Fog & vision*:** Smoke & Spectre, or the
+official Dynamic Fog. Everything else follows from it, and switching
+rebuilds the shown floor in the new format — it is a switch, not a reason
+to re-import. What makes that possible is that the save format keeps
+*geometry*, not items: a kind, a blocking flag and a flat list of
+coordinates, which either extension's shapes can be built from.
 
-There used to be: Smoke, Dynamic Fog, or both. Producing both turned out
-to be worse than producing either. The two sets are separate items
-created in separate writes, so on load they appeared a frame or two apart
-and sat on the map out of step with each other, and a floor switch
-deleted and rebuilt twice as much. Two overlapping sets of wall markers
-on one map looked broken, because it was.
+**One or the other, never both.** There was a third option once that
+produced both formats at the same time, and it was the worst of the
+three: two sets of wall items created in two writes, so on load they
+appeared a frame or two apart and sat on the map out of step with each
+other, and every floor switch deleted and rebuilt twice as much.
 
-Targeting Dynamic Fog instead would now be a replacement rather than a
-setting. The thing to resurrect for that is the geometry kept in the save
-format, which is deliberately format-neutral — a kind, a blocking flag
-and a flat list of coordinates.
+The two are not two spellings of the same thing — they divide the work
+differently, and that is why the panel changes shape with the choice:
+
+| | Smoke & Spectre | Dynamic Fog |
+|---|---|---|
+| a wall is | a `CURVE` on `POINTER` with its flags | a native Owlbear fog shape (`PATH` on `FOG`) |
+| a door is | the same, with `isDoor` | a `LINE` carrying its door metadata |
+| a window is | the same, with `isWindow` | a door that is shut — it has no window |
+| a lamp is | a vision source, because it has no lamps | one of its own lights, marked **secondary** |
+| who casts the lamp's shadows | us, in a shader | it does |
+| who decides a lamp is visible | us, in a shader | it does |
+| the flicker | ours | ours |
+
+The second half of that table is the reason to prefer Dynamic Fog. Its
+own documentation: *"A primary light is a regular shadow casting light
+that when visible will always cut away from the fog. A secondary light
+however only effects fog that can be seen by a primary light."* A token's
+vision is a primary light and a lamp is a secondary one — so the rule
+this extension spent a shader implementing is a single field there, done
+by the extension whose job it is, with no occluder budget and nothing
+approximated. In that mode our shader does **only** the flicker, and the
+controls that would duplicate Dynamic Fog's work are not offered rather
+than offered and quietly ignored.
+
+It works the other way because Smoke has no lighting system at all to
+drive, so under Smoke the light, its occlusion and its visibility have to
+be ours.
 
 Smoke's format is not published, so it was not guessed at: it was read
 off vision lines Smoke itself created, using the panel's **Inspect
@@ -382,7 +408,15 @@ door *markers* did follow the metadata, which is why doors looked fixed
 and walls did not.
 
 **Vision follows the floor.** A token — or a lamp — that is not on the
-floor being shown has Smoke's `hasVision` switched off, and switched back on when its
+floor being shown stops lighting the map, and starts again when its own
+floor comes up. How depends on the extension: Smoke has a switch, so
+`hasVision` is set false beside the GM's untouched range and angles.
+Dynamic Fog has no switch, because vision *is* a light there — so the
+light is taken away and **parked** under our own key, and handed back
+exactly as it was, since the GM's range, angle and edge are inside it.
+That is why both passes write `{ set, unset }` rather than a boolean.
+
+Under Smoke, `hasVision` is switched off, and switched back on when its
 own floor comes up — otherwise a mini left downstairs keeps revealing the
 ground floor while you play on the storey above. Hiding it is not enough:
 Smoke gives vision to anything flagged for it, seen or not.
@@ -438,10 +472,12 @@ cells, an intensity and a colour (`ffFFEBBF`, a warm candle white, for
 most of them). The **Lighting** section does two separate things with
 them, and they are separate switches because they fail differently.
 
-**Lamps light the map** makes each lamp a real Smoke & Spectre vision
-source, carrying Smoke's own vision settings — read off a token Smoke had
-vision enabled for, every value a string as Smoke writes them. Its light
-therefore stops at the same vision lines sight does.
+**Lamps light the map** hands each lamp to whichever fog extension is
+selected. Under Dynamic Fog it becomes one of that extension's lights,
+marked secondary. Under Smoke it becomes a vision source carrying Smoke's
+own vision settings — read off a token Smoke had vision enabled for,
+every value a string as Smoke writes them — so its light stops at the
+same vision lines sight does.
 
 This is the part that was wrong at first. The lamps were given *Dynamic
 Fog's* light metadata while the walls were written in *Smoke's* format,
@@ -515,9 +551,14 @@ which no amount of 2D wall geometry can reconstruct.
 #### Only light what somebody can see
 
 A lamp waits until a token with vision has line of sight to it, and then
-lights only the part of its pool that token can see. This is what Dynamic
-Fog calls a *secondary* light, and without it an unexplored building
-glows room by room through the fog and gives away its own floor plan.
+lights only the part of its pool that token can see. Without it an
+unexplored building glows room by room through the fog and gives away its
+own floor plan.
+
+**Under Dynamic Fog none of what follows applies**, because that is what
+a secondary light already is — the section says so and stops offering the
+controls. The rest of this is how it is done under Smoke, which has
+nothing of the kind.
 
 **Distance does not come into it.** A token's vision range governs what
 that token *reveals* in the dark; a lit area is visible from any distance

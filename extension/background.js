@@ -20,7 +20,7 @@ import OBR, { buildEffect } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sd
 import {
   CONFIG_KEY, LIGHT_KEY, WALL_KEY, defaultConfig, normaliseConfig,
 } from "./config.mjs";
-import { activeFloorSlot, SMOKE_VISION_KEY } from "./smoke.mjs";
+import { activeFloorSlot, isVisionSource } from "./smoke.mjs";
 import {
   GLOW_SKSL, GLOW_CHANNEL, GLOW_BLEND, AMBIENT_SKSL, AMBIENT_BLEND,
   planGlows, planAmbient, diffGlows, geometrySegments,
@@ -101,26 +101,50 @@ async function readMapRect(mapIds) {
  * off for anything that is not on the floor being shown, so reading that
  * flag gets the floor filtering for free.
  *
- * ITS RANGE IS NOT READ, and used to be. A token's vision range governs
- * what that token REVEALS in the dark; a lit area is visible from any
- * distance as long as nothing stands in the way. Reading the range meant
- * a lamp two rooms down a clear corridor went out, which is not how
- * seeing a light works.
+ * ITS RANGE IS NOT READ. A token's vision range governs what that token
+ * REVEALS in the dark; a lit area is visible from any distance as long
+ * as nothing stands in the way. Reading the range meant a lamp two rooms
+ * down a clear corridor went out, which is not how seeing a light works.
  *
- * LAMPS ARE EXCLUDED. With emission switched on a lamp carries
- * `hasVision` itself, and a lamp counted as a viewer would see itself --
+ * LAMPS ARE EXCLUDED. With emission switched on a lamp is a light source
+ * in its own right, and a lamp counted as a viewer would see itself --
  * which would quietly defeat the whole setting, every lamp lighting its
- * own room for nobody. */
+ * own room for nobody.
+ *
+ * ONLY NEEDED UNDER SMOKE. Dynamic Fog answers this question itself with
+ * its secondary lights, so under that extension nobody is asked. */
 function viewersFromItems() {
   const out = [];
   for (const it of items) {
     const md = it.metadata;
     if (!md || md[LIGHT_KEY] !== undefined) continue;   // a lamp, not a looker
-    if (md[SMOKE_VISION_KEY] !== true) continue;
+    if (!isVisionSource(it, cfg.fogSystem)) continue;
     if (!it.position) continue;
     out.push({ x: it.position.x, y: it.position.y });
   }
   return out;
+}
+
+/* What the shader should be asked to do, which is not the same thing as
+ * what the GM asked for.
+ *
+ * Under Smoke the shader is the whole lighting system: it casts the
+ * walls as shadows and decides who can see the pool, because Smoke has
+ * no lighting to drive.
+ *
+ * Under Dynamic Fog it is only the FLICKER. That extension casts the
+ * shadows itself, with no cap and no approximation, and its secondary
+ * lights already withhold a lamp until somebody with vision can see it
+ * -- and because the glow is drawn below the FOG layer, whatever Dynamic
+ * Fog has not revealed is covered by fog anyway. Doing either job twice
+ * would mean two differently-shaped answers fighting over one pool.
+ *
+ * (The GM sees their own fog at reduced opacity, so they will see the
+ * unclipped pool faintly where a player sees nothing. That is how every
+ * other fogged thing looks to a GM.) */
+function shaderLighting() {
+  if (cfg.fogSystem !== "fog") return cfg.lighting;
+  return { ...cfg.lighting, shadows: false, seenOnly: false };
 }
 
 /* The lamps this client should be drawing, the walls that shadow them,
@@ -141,13 +165,14 @@ function current() {
       .map((it) => it.id),
     /* Supplied whatever the shadow switch says: the lamp's own shadows
      * and the "only what a token can see" test are two features wanting
-     * the same dozen segments, and `castShadows` is what turns the first
-     * one off. */
-    segments: layer
+     * the same segments, and `castShadows` is what turns the first one
+     * off. Not supplied at all under Dynamic Fog, which does its own. */
+    segments: layer && cfg.fogSystem !== "fog"
       ? geometrySegments(layer.geometry,
                          { windowsBlockLight: cfg.lighting.windowsBlockLight })
       : [],
-    viewers: cfg.lighting.seenOnly ? viewersFromItems() : [],
+    viewers: cfg.lighting.seenOnly && cfg.fogSystem !== "fog"
+      ? viewersFromItems() : [],
   };
 }
 
@@ -156,7 +181,8 @@ function current() {
  * emits a change per frame and must not cost a replanning of every lamp
  * -- the token is not a lamp and cannot have moved one. */
 function signature({ markers, segments, mapIds, viewers }) {
-  let s = `${dpi}|${JSON.stringify(cfg.lighting)}|${segments.length}`
+  let s = `${dpi}|${cfg.fogSystem}|${JSON.stringify(cfg.lighting)}`
+        + `|${segments.length}`
         + `|${mapIds.join(",")}|`;
   for (const m of markers) {
     s += `${m.id}@${Math.round(m.position.x)},${Math.round(m.position.y)}`
@@ -188,7 +214,7 @@ async function apply() {
       const plan = [
         ...(ambient ? [ambient] : []),
         ...planGlows(now.markers, {
-          lighting: cfg.lighting, dpi,
+          lighting: shaderLighting(), dpi,
           segments: now.segments, viewers: now.viewers,
         }),
       ];
@@ -237,7 +263,8 @@ async function apply() {
          * which from the map look identical. */
         lamps: now.markers.length,
         viewers: now.viewers.length,
-        seenOnly: cfg.lighting.seenOnly,
+        seenOnly: cfg.lighting.seenOnly && cfg.fogSystem !== "fog",
+        fogSystem: cfg.fogSystem,
       });
     }
   } catch (e) {

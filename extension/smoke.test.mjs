@@ -87,7 +87,7 @@ test("the backup lives in this extension's namespace, not Smoke's", () => {
 /* ------------------------------------------------------------------ */
 import {
   activeFloorSlot, planWallPresence, geometryPoints, planLampEmission,
-  SMOKE_VISION_KEYS, STALE_FOG_LIGHT_KEY,
+  SMOKE_VISION_KEYS, FOG_LIGHT_KEY, isVisionSource, fogLightFor,
 } from "./smoke.mjs";
 
 const WALL_KEY = "com.candlewickstudio.heightlayers/importedWall";
@@ -215,7 +215,8 @@ test("a token on another floor stops lighting the map", () => {
   const plan = visionPlan(cfg, [
     tok("upstairs", 5, true), tok("downstairs", 0, true),
   ]);
-  assert.deepEqual(plan.map((u) => [u.id, u.hasVision]), [["downstairs", false]]);
+  assert.deepEqual(plan.map((u) => [u.id, u.set[SMOKE_VISION_KEY]]),
+                   [["downstairs", false]]);
 });
 
 test("a token above the floor being shown is dark too", () => {
@@ -228,8 +229,8 @@ test("a token above the floor being shown is dark too", () => {
 test("vision comes back when its own floor does", () => {
   const cfg = building(true, false, false);   // the ground floor
   const [u] = visionPlan(cfg, [tok("downstairs", 0, false, true)]);
-  assert.equal(u.hasVision, true);
-  assert.equal(u.restoring, true);
+  assert.equal(u.set[SMOKE_VISION_KEY], true);
+  assert.deepEqual(u.unset, [VISION_OFF_KEY], "and the mark is cleared");
 });
 
 test("only vision this turned off is ever turned back on", () => {
@@ -251,7 +252,7 @@ test("nothing is written when the scene already matches", () => {
 test("with no floor shown, every vision token goes dark", () => {
   const cfg = building(false, false, false);
   const plan = visionPlan(cfg, [tok("a", 0, true), tok("b", 5, true)]);
-  assert.deepEqual(plan.map((u) => u.hasVision), [false, false]);
+  assert.deepEqual(plan.map((u) => u.set[SMOKE_VISION_KEY]), [false, false]);
 });
 
 /* ------------------------------------------------------------------ */
@@ -291,7 +292,7 @@ test("a lamp emits in Smoke's format, every value a string", () => {
   for (const k of Object.values(SMOKE_VISION_KEYS)) {
     assert.equal(typeof u.set[k], "string", k);
   }
-  assert.ok(u.unset.includes(STALE_FOG_LIGHT_KEY),
+  assert.ok(u.unset.includes(FOG_LIGHT_KEY),
             "and not in the format that ignored the walls");
 });
 
@@ -316,15 +317,15 @@ test("Dynamic Fog's light is stripped, never written", () => {
    * is the bug: Dynamic Fog reads Dynamic Fog's walls, of which this
    * extension writes none, so the lamp lit the whole building through
    * them. There is no setting that puts it back. */
-  const stale = lamp("old", 2, { [STALE_FOG_LIGHT_KEY]: { attenuationRadius: 600 } });
+  const stale = lamp("old", 2, { [FOG_LIGHT_KEY]: { attenuationRadius: 600 } });
   const [u] = emission(lit(), [stale]);
-  assert.ok(u.unset.includes(STALE_FOG_LIGHT_KEY));
+  assert.ok(u.unset.includes(FOG_LIGHT_KEY));
   assert.equal(JSON.stringify(u.set).includes("dynamic-fog"), false);
 
   // Including when emission is off, which is the state an old scene
   // opens in.
   const [off] = emission(building(), [stale]);
-  assert.ok(off.unset.includes(STALE_FOG_LIGHT_KEY));
+  assert.ok(off.unset.includes(FOG_LIGHT_KEY));
 });
 
 test("a lamp already in the right state is not rewritten", () => {
@@ -345,4 +346,143 @@ test("nothing that is not a lamp is touched", () => {
     { id: "mini", metadata: { [SMOKE_VISION_KEY]: true } },   // a token
     { id: "bare" },
   ]), []);
+});
+
+/* ------------------------------------------------------------------ */
+/* Parity: the same features, through the other extension              */
+/* ------------------------------------------------------------------ */
+/* Not two spellings of one thing. Smoke reads its own vision lines and
+ * has no lighting system to drive, so the light, its occlusion and the
+ * question of who can see it are all ours. Dynamic Fog derives walls
+ * from the native fog shapes and HAS a lighting system -- including the
+ * primary/secondary distinction, where "a secondary light only affects
+ * fog that can be seen by a primary light", which is exactly the rule a
+ * lamp wants. So in that mode the occlusion and the visibility are its
+ * work and only the flicker is ours. */
+
+const underFog = (c) => { c.fogSystem = "fog"; return c; };
+
+test("under Dynamic Fog a lamp gets a light, marked secondary", () => {
+  /* SECONDARY is the whole reason this mode is worth having: it is the
+   * field that makes a lamp wait until somebody with vision can see it,
+   * with no occluder budget and no ray tracing of ours. */
+  const [u] = emission(underFog(lit()), [lamp("l", 2)]);
+  const light = u.set[FOG_LIGHT_KEY];
+  assert.equal(light.lightType, "SECONDARY");
+  assert.equal(light.attenuationRadius, 600, "4 cells at dpi 150");
+  assert.equal(light.outerAngle, 360);
+  // And NOT Smoke's vision, which would be a second light nobody asked for.
+  assert.equal(u.set[SMOKE_VISION_KEY], undefined);
+  assert.ok(u.unset.includes(SMOKE_VISION_KEY));
+});
+
+test("switching system moves the lamp from one format to the other", () => {
+  // The dropdown has to be a switch, not a reason to re-import.
+  const asSmoke = emission(lit(), [lamp("l", 2)])[0];
+  const settled = lamp("l", 2, asSmoke.set);
+  const [moved] = emission(underFog(lit()), [settled]);
+  assert.ok(moved.set[FOG_LIGHT_KEY], "the new format arrives");
+  assert.ok(moved.unset.includes(SMOKE_VISION_KEY), "the old one leaves");
+});
+
+test("a lamp on another floor emits nothing under either system", () => {
+  for (const cfg of [lit(), underFog(lit())]) {
+    const [u] = emission(cfg, [lamp("down", 0, { [FOG_LIGHT_KEY]: {} })]);
+    assert.deepEqual(u.set, {}, cfg.fogSystem);
+    assert.ok(u.unset.includes(FOG_LIGHT_KEY), cfg.fogSystem);
+  }
+});
+
+test("a settled lamp is not rewritten under either system", () => {
+  // The hot path: this runs on every item change, and reporting no-ops
+  // would have one mini being dragged rewrite every lamp forever.
+  for (const cfg of [lit(), underFog(lit())]) {
+    const [u] = emission(cfg, [lamp("l", 2)]);
+    assert.deepEqual(emission(cfg, [lamp("l", 2, u.set)]), [], cfg.fogSystem);
+  }
+});
+
+test("what counts as able to see differs, and is asked for by name", () => {
+  const smokeSeer = { metadata: { [SMOKE_VISION_KEY]: true } };
+  const fogSeer = { metadata: { [FOG_LIGHT_KEY]: { lightType: "PRIMARY" } } };
+  const aLamp = { metadata: { [FOG_LIGHT_KEY]: { lightType: "SECONDARY" } } };
+  assert.equal(isVisionSource(smokeSeer, "smoke"), true);
+  assert.equal(isVisionSource(smokeSeer, "fog"), false);
+  assert.equal(isVisionSource(fogSeer, "fog"), true);
+  assert.equal(isVisionSource(fogSeer, "smoke"), false);
+  // A secondary light is a lamp, not a pair of eyes. Counting one as a
+  // viewer would have every lamp light its own room for nobody.
+  assert.equal(isVisionSource(aLamp, "fog"), false);
+  assert.equal(isVisionSource({}, "fog"), false);
+  assert.equal(isVisionSource(null, "smoke"), false);
+});
+
+test("under Dynamic Fog, vision is parked rather than switched off", () => {
+  /* There is no switch -- vision IS the light -- so it has to be taken
+   * away and given back. Parking the value rather than rebuilding one
+   * matters: the GM's range, angle and edge are in there. */
+  const cfg = underFog(building());                 // floor 2 is on top
+  const light = { attenuationRadius: 900, lightType: "PRIMARY", falloff: 0.2 };
+  const token = { id: "downstairs",
+                  metadata: { [HEIGHT_KEY]: 0, [FOG_LIGHT_KEY]: light } };
+  const [off] = visionPlan(cfg, [token]);
+  assert.deepEqual(off.unset, [FOG_LIGHT_KEY]);
+  assert.deepEqual(off.set[VISION_OFF_KEY], light, "kept exactly as it was");
+
+  // ...and handed back when its floor comes up, settings intact.
+  const parked = { id: "downstairs",
+                   metadata: { [HEIGHT_KEY]: 0, [VISION_OFF_KEY]: light } };
+  const [on] = visionPlan(underFog(building(true, false, false)), [parked]);
+  assert.deepEqual(on.set[FOG_LIGHT_KEY], light);
+  assert.deepEqual(on.unset, [VISION_OFF_KEY]);
+});
+
+test("a token Dynamic Fog never lit is not lit by standing somewhere", () => {
+  const cfg = underFog(building(true, false, false));
+  assert.deepEqual(visionPlan(cfg, [{ id: "dark", metadata: { [HEIGHT_KEY]: 0 } }]), []);
+});
+
+test("the vision pass leaves lamps to the lamp pass", () => {
+  /* They would otherwise fight over the same key, one parking the light
+   * and the other writing it back, on every pass, forever. */
+  const cfg = underFog(building());
+  const aLamp = { id: "l", metadata: {
+    [HEIGHT_KEY]: 0,
+    [LIGHT_KEY]: { range: 4, intensity: 3 },
+    [FOG_LIGHT_KEY]: { lightType: "SECONDARY" },
+  } };
+  assert.deepEqual(planTokenVision(cfg, [aLamp],
+    { heightOf: itemHeight, lightKey: LIGHT_KEY }), []);
+});
+
+test("a wall built for the other extension is rebuilt, not left behind", () => {
+  /* What makes the dropdown a switch. A Smoke curve is invisible to
+   * Dynamic Fog and vice versa, so one in the wrong format is as useless
+   * as one on the wrong floor and goes the same way. */
+  const stamped = (id, slot, system) =>
+    ({ id, metadata: { [WALL_KEY]: { layer: slot, kind: "wall", for: system } } });
+  const cfg = underFog(building());                 // floor 2 is on top
+  const { remove, build } = plan(cfg, [stamped("old", 2, "smoke")]);
+  assert.deepEqual(remove, ["old"]);
+  assert.ok(build.length > 0, "and the floor is rebuilt in the new format");
+
+  // One already in the right format is left alone.
+  const matching = plan(cfg, [stamped("new", 2, "fog")]);
+  assert.deepEqual(matching.remove, []);
+  assert.deepEqual(matching.build, []);
+
+  // An item from before the stamp carried a format is a Smoke one,
+  // because that is all there was.
+  const legacy = { id: "old2",
+                   metadata: { [WALL_KEY]: { layer: 2, kind: "wall" } } };
+  assert.deepEqual(plan(building(), [legacy]).remove, [], "kept under Smoke");
+  assert.deepEqual(plan(underFog(building()), [legacy]).remove, ["old2"]);
+});
+
+test("a lamp is never rebuilt for a system switch", () => {
+  // What it EMITS is applied in place, so there is nothing to rebuild --
+  // and rebuilding would throw away a lamp the GM had moved.
+  const aLamp = { id: "l",
+                  metadata: { [WALL_KEY]: { layer: 2, kind: "light", for: "smoke" } } };
+  assert.deepEqual(plan(underFog(building()), [aLamp]).remove, []);
 });

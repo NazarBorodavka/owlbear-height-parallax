@@ -1099,6 +1099,8 @@ await tick();
 
 const lampsInScene = () => [...mock.store.items.values()].filter((i) =>
   i.metadata && i.metadata[WALL_KEY] && i.metadata[WALL_KEY].kind === "light");
+const wallsInScene = () => [...mock.store.items.values()].filter((i) =>
+  i.metadata && i.metadata[WALL_KEY] && i.metadata[WALL_KEY].kind !== "light");
 check("the shown floor's lamps are in the scene",
       lampsInScene().length === 1,
       `${lampsInScene().length} lamp(s)`);
@@ -1302,6 +1304,97 @@ check("the floor records what the file said, so the panel can explain itself",
       after2.layers[0].bakedLighting === false
       && after2.layers[0].ambientLight === "ff404a6e",
       JSON.stringify([after2.layers[0].bakedLighting, after2.layers[0].ambientLight]));
+
+/* --- one dropdown, two fog extensions ------------------------------ */
+/* Nothing in Owlbear is natively a wall or a light, so vision belongs to
+ * whichever fog extension is installed -- and the two are not two
+ * spellings of one thing. Smoke reads its own vision lines and has no
+ * lighting to drive; Dynamic Fog derives walls from the native fog
+ * shapes and has a lighting system of its own, including the secondary
+ * lights that already do "only light what a token can see". */
+await saveCfg((c) => { c.fogSystem = "smoke"; c.lighting.emit = true; });
+await waitFor("the walls to settle as Smoke's",
+  () => wallsInScene().length > 0
+        && wallsInScene().every((w) => w.type === "CURVE"));
+check("Smoke's walls are invisible locked curves on the pointer layer",
+      wallsInScene().every((w) => w.layer === "POINTER" && w.visible === false),
+      wallsInScene().map((w) => `${w.type}/${w.layer}`).join(","));
+
+const fogSelect = () => [...document.querySelectorAll("#fogBody select")]
+  .find((sel) => [...sel.options].some((o) => o.value === "fog"));
+check("the choice is one dropdown, not a setting per feature",
+      !!fogSelect() && fogSelect().options.length === 2,
+      fogSelect() ? [...fogSelect().options].map((o) => o.value).join(",") : "(none)");
+check("and 'both' is not offered, because it was the worst of the three",
+      ![...fogSelect().options].some((o) => o.value === "both"));
+
+/* Switching has to REBUILD, not leave two formats in one scene: a Smoke
+ * curve is invisible to Dynamic Fog and vice versa. */
+fogSelect().value = "fog";
+fogSelect().dispatchEvent(new Event("change"));
+await waitFor("the walls to be rebuilt for Dynamic Fog",
+  () => wallsInScene().length > 0
+        && wallsInScene().every((w) => w.type !== "CURVE"));
+check("switching rebuilds the floor in the other format",
+      wallsInScene().every((w) => w.layer === "FOG"),
+      wallsInScene().map((w) => `${w.type}/${w.layer}`).join(","));
+check("its walls are the native fog shapes, which is what it reads",
+      wallsInScene().some((w) => w.type === "PATH"
+        && w.metadata[WALL_KEY].kind === "wall"),
+      wallsInScene().map((w) => `${w.metadata[WALL_KEY].kind}:${w.type}`).join(","));
+check("and its doors carry its own door metadata",
+      wallsInScene().filter((w) => w.metadata[WALL_KEY].kind === "door")
+        .every((w) => Array.isArray(w.metadata["rodeo.owlbear.dynamic-fog/doors"])),
+      JSON.stringify(wallsInScene()
+        .filter((w) => w.metadata[WALL_KEY].kind === "door")
+        .map((w) => Object.keys(w.metadata))));
+check("no Smoke vision line is left behind",
+      !wallsInScene().some((w) => w.metadata["com.battle-system.smoke/isVisionLine"]),
+      "a wall in the unused format is as useless as one on the wrong floor");
+
+/* The lamps go through the other extension too -- as its OWN lights,
+ * marked secondary, which is the field that makes one wait until
+ * somebody with vision can see it. */
+await waitFor("the lamps to emit as Dynamic Fog lights",
+  () => lampsInScene().some((l) => l.metadata["rodeo.owlbear.dynamic-fog/light"]));
+const dfLamp = lampsInScene()[0];
+check("a lamp becomes one of Dynamic Fog's lights, marked secondary",
+      dfLamp.metadata["rodeo.owlbear.dynamic-fog/light"].lightType === "SECONDARY",
+      JSON.stringify(dfLamp.metadata["rodeo.owlbear.dynamic-fog/light"]));
+check("with the reach the map file gave it",
+      dfLamp.metadata["rodeo.owlbear.dynamic-fog/light"].attenuationRadius > 0);
+check("and Smoke's vision keys are gone from it",
+      !Object.keys(dfLamp.metadata).some((k) => k.startsWith(`${SMOKE}/vision`))
+      && !(`${SMOKE}/hasVision` in dfLamp.metadata),
+      JSON.stringify(Object.keys(dfLamp.metadata)));
+
+/* The controls that are Dynamic Fog's job stop being offered, rather
+ * than being offered and quietly doing nothing. */
+await saveCfg((c) => { c.lighting.glow = true; });
+await tick(); await tick();
+check("the shadow and visibility controls are not offered in this mode",
+      !lightCheck(/windows stop light/i) && !lightCheck(/only light what a token/i),
+      $("#lightBody").textContent.slice(0, 160));
+check("and the panel says whose job they now are",
+      /Dynamic Fog's doing in this mode/.test($("#lightBody").textContent),
+      $("#lightBody").textContent.slice(-260));
+check("while the flicker, which is ours either way, stays",
+      !!lightCheck(/light and shadow/i)
+      && document.querySelectorAll("#lightBody input[type=range]").length === 5);
+
+// ...and back, with the walls rebuilt again.
+fogSelect().value = "smoke";
+fogSelect().dispatchEvent(new Event("change"));
+await waitFor("the walls to come back as Smoke's",
+  () => wallsInScene().length > 0
+        && wallsInScene().every((w) => w.type === "CURVE"));
+check("switching back rebuilds them again, so neither way is one-directional",
+      wallsInScene().every((w) => w.layer === "POINTER"));
+check("and the lamp drops Dynamic Fog's light for Smoke's vision",
+      lampsInScene().every((l) =>
+        !("rodeo.owlbear.dynamic-fog/light" in l.metadata))
+      && lampsInScene().some((l) => l.metadata[`${SMOKE}/hasVision`] === true),
+      JSON.stringify(lampsInScene().map((l) => Object.keys(l.metadata))));
 
 document.title = failures === 0 ? "SMOKE_PASS" : `SMOKE_FAIL_${failures}`;
 flush();

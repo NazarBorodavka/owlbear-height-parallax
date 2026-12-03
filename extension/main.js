@@ -26,11 +26,12 @@
  *     the kind of competition that work was trying to avoid.
  */
 import OBR, {
-  buildPath, buildShape, buildCurve, buildImage, buildImageUpload,
+  buildPath, buildLine, buildShape, buildCurve, buildImage, buildImageUpload,
+  Command,
 } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import {
   CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, FOG_KEY, LIGHT_KEY,
-  TRACKER_RECT_KEY,
+  TRACKER_RECT_KEY, FOG_SYSTEMS,
   HEIGHT_STEP, HEIGHT_MAX, itemLayerMember,
   defaultConfig, normaliseConfig, snapHeight, isConfigured, itemHeight,
   viewpointHeightCells, maxUsefulHeightCells, displacementFactor,
@@ -47,7 +48,7 @@ import {
   SMOKE_ELEVATION_KEY, SMOKE_BACKUP_KEY, regionsForLayers, readRegions,
   mergeRegions, depthForSlot, activeFloorSlot, planWallPresence,
   geometryPoints, ACTIVE_LAYER, planTokenVision, planLampEmission,
-  SMOKE_VISION_KEY, VISION_OFF_KEY,
+  SMOKE_VISION_KEY, VISION_OFF_KEY, FOG_DOORS_KEY, FOG_LIGHT_KEY,
 } from "./smoke.mjs";
 import { PARALLAX_BASE_KEY, planParallax } from "./parallax.mjs";
 import { footprintPolygons, fogCommands } from "./footprint.mjs";
@@ -345,12 +346,21 @@ async function rebuildFloor() {
     }
     const f = slot === null ? null : cfg.layers[slot];
     const dpi = await gridDpi();
+    const stroke = Math.max(2, dpi / 30);
+    const forFog = cfg.fogSystem === "fog";
     const toAdd = [];
     for (const g of build) {
-      toAdd.push(smokeVisionLine(geometryPoints(g), g.kind,
-                                 g.blocks !== false, {
-        layer: slot, source: f.label, kind: g.kind,
-      }));
+      const points = geometryPoints(g);
+      const blocking = g.blocks !== false;
+      if (forFog) {
+        toAdd.push(g.kind === "door" || g.kind === "window"
+          ? fogDoorItem(points, g.kind, blocking, slot, f.label, stroke)
+          : fogWallItem(points, g.kind, slot, f.label, stroke));
+      } else {
+        toAdd.push(smokeVisionLine(points, g.kind, blocking, {
+          layer: slot, source: f.label, kind: g.kind, for: "smoke",
+        }));
+      }
     }
     for (const l of lights) toAdd.push(lampMarker(l, slot, f.label, dpi));
 
@@ -376,19 +386,10 @@ async function rebuildFloor() {
  * hot path -- dragging a token must not rewrite every lamp in the
  * building. */
 const syncLampEmission = coalesced("Could not update the lamps", async () => {
-  const updates = planLampEmission(cfg, allItems, {
+  await applyMetadata(planLampEmission(cfg, allItems, {
     lightKey: LIGHT_KEY, wallKey: WALL_KEY, feetPerCell: gridFeetPerCell,
-  });
-  if (!updates.length) return;
-  const byId = new Map(updates.map((u) => [u.id, u]));
-  await OBR.scene.items.updateItems([...byId.keys()], (drafts) => {
-    for (const d of drafts) {
-      const u = byId.get(d.id);
-      if (!u) continue;
-      for (const k of u.unset) delete d.metadata[k];
-      Object.assign(d.metadata, u.set);
-    }
-  });
+    dpi: await gridDpi(), radiusMult: cfg.lighting.radius,
+  }), "the lamps");
 });
 
 /* Bind a floor's artwork to its floor the moment it appears.
@@ -1009,35 +1010,46 @@ async function rebuildPlan() {
  * flagged for it, seen or not, so a mini left downstairs kept revealing
  * the ground floor while the storey above was being played on.
  *
- * Only Smoke's own `hasVision` switch is touched, and only on tokens
- * this turned off -- marked as ours, so a token the GM gave no vision to
- * never acquires it by standing on the right floor. Range and angles are
- * the GM's settings and are left alone, so there is nothing else to
- * restore.
+ * Only tokens this turned off are turned back on -- marked as ours, so a
+ * token the GM gave no vision to never acquires it by standing on the
+ * right floor.
+ *
+ * What "off" means depends on the fog extension. Smoke has a switch, and
+ * the GM's range and angles are left alone beside it. Dynamic Fog has no
+ * switch, because vision there IS a light -- so the light is taken away
+ * and parked under our key, and handed back exactly as it was. That is
+ * why these passes write { set, unset } rather than a boolean.
  */
-let applyingVision = false;
 
-async function syncTokenVision() {
-  if (!mayWriteVisibility() || applyingVision) return;
-  const updates = planTokenVision(cfg, allItems, { heightOf: itemHeight });
-  if (!updates.length) return;
+/* Apply a list of { id, set, unset } to item metadata.
+ *
+ * One applier for both passes. They used to differ -- token vision set a
+ * boolean, lamp emission merged an object -- and generalising them is
+ * what let the Dynamic Fog case exist at all: under that extension
+ * vision IS the light, so switching it off means TAKING A KEY AWAY and
+ * giving the value back later, which a boolean switch cannot express. */
+async function applyMetadata(updates, what) {
   const want = new Map(updates.map((u) => [u.id, u]));
-  applyingVision = true;
+  if (!want.size) return;
   try {
     await OBR.scene.items.updateItems([...want.keys()], (items) => {
       for (const it of items) {
         const u = want.get(it.id);
-        it.metadata[SMOKE_VISION_KEY] = u.hasVision;
-        if (u.restoring) delete it.metadata[VISION_OFF_KEY];
-        else it.metadata[VISION_OFF_KEY] = true;
+        if (!u) continue;
+        for (const k of u.unset) delete it.metadata[k];
+        Object.assign(it.metadata, u.set);
       }
     });
   } catch (e) {
-    setStatus(`Could not update token vision: ${describeError(e)}`, "bad");
-  } finally {
-    applyingVision = false;
+    setStatus(`Could not update ${what}: ${describeError(e)}`, "bad");
   }
 }
+
+const syncTokenVision = coalesced("Could not update token vision", async () => {
+  await applyMetadata(
+    planTokenVision(cfg, allItems, { heightOf: itemHeight, lightKey: LIGHT_KEY }),
+    "token vision");
+});
 
 /* Kept in step with the floor being shown, not pressed by hand: the
  * shape changes with the floor, so a button would be a button you had to
@@ -1299,21 +1311,53 @@ function renderFog() {
   body.innerHTML = "";
   if (!sceneReady) { body.innerHTML = `<p class="note">No scene is open.</p>`; return; }
 
-  /* There used to be a dropdown here choosing between Smoke & Spectre,
-   * the official Dynamic Fog, and both. Producing both was worse than
-   * producing either: two sets of wall items, created in two writes, so
-   * on load they arrived a frame apart and sat on the map out of step
-   * with each other. Smoke carries all of it now -- fog of war, line of
-   * sight and the lamps -- so there is nothing to choose. */
+  /* THE ONE CHOICE EVERYTHING ELSE FOLLOWS FROM.
+   *
+   * One or the other, never both: a third option that produced both
+   * formats at once existed for a while and was the worst of the three,
+   * two sets of wall items created in two writes and sitting on the map
+   * out of step with each other. Switching rebuilds the shown floor in
+   * the new format, so this is a switch and not a reason to re-import. */
+  const forFog = cfg.fogSystem === "fog";
+  const sysRow = document.createElement("div");
+  sysRow.className = "row";
+  const sysLab = document.createElement("label");
+  sysLab.textContent = "Fog extension";
+  const sysSel = document.createElement("select");
+  sysSel.className = "grow";
+  for (const [value, label] of [
+    ["smoke", "Smoke & Spectre"],
+    ["fog", "Dynamic Fog (official)"],
+  ]) {
+    const o = document.createElement("option");
+    o.value = value; o.textContent = label;
+    o.selected = cfg.fogSystem === value;
+    sysSel.append(o);
+  }
+  sysSel.addEventListener("change", () =>
+    saveConfig((c) => { c.fogSystem = sysSel.value; }));
+  sysRow.append(sysLab, sysSel);
+  body.append(sysRow);
+
   const n = document.createElement("p");
   n.className = "note";
-  n.textContent = "Walls, doors, windows and lamps are all made for Smoke & "
-    + "Spectre. Only the floor you are looking at exists: the others are "
-    + "deleted and rebuilt when you switch to them, so Smoke's markers and "
-    + "its line of sight are always for the floor on top. Its vision lines "
-    + "are invisible and locked, like its own, so you will see them only "
-    + "with its tools selected.";
+  n.textContent = forFog
+    ? "Walls are made as native Owlbear fog shapes, which is what Dynamic "
+      + "Fog reads, and doors carry its door metadata. Lamps become its own "
+      + "lights, so IT casts their shadows and decides who can see them - "
+      + "this extension only adds the flicker."
+    : "Walls, doors and windows are made as Smoke & Spectre vision lines, "
+      + "invisible and locked like its own, so you will see them only with "
+      + "its tools selected. Smoke has no lighting system, so the lamps' "
+      + "light, their shadows and who can see them are all done here.";
   body.append(n);
+
+  const n2 = document.createElement("p");
+  n2.className = "note";
+  n2.textContent = "Either way, only the floor you are looking at exists: "
+    + "the others are deleted and rebuilt when you switch to them, so the "
+    + "walls and the line of sight are always for the floor on top.";
+  body.append(n2);
   if (Array.isArray(sceneMetadata[SMOKE_BACKUP_KEY])) {
     const er = document.createElement("div");
     er.className = "row";
@@ -1411,6 +1455,7 @@ function renderLighting() {
   if (!sceneReady) { body.innerHTML = `<p class="note">No scene is open.</p>`; return; }
 
   const lg = cfg.lighting;
+  const forFog = cfg.fogSystem === "fog";
   const slot = activeFloorSlot(cfg.layers);
   const lamps = slot === null ? [] : (cfg.layers[slot].lights || []);
   const badge = $("lightBadge");
@@ -1466,9 +1511,14 @@ function renderLighting() {
 
   const emitNote = document.createElement("p");
   emitNote.className = "note";
-  emitNote.textContent = "On: each lamp becomes a Smoke & Spectre vision "
-    + "source, so its light stops at the same vision lines sight does - and "
-    + "switches off with its floor, like a token left downstairs.";
+  emitNote.textContent = forFog
+    ? "On: each lamp becomes one of Dynamic Fog's own lights, marked "
+      + "SECONDARY - which means it stays dark until a token with vision "
+      + "has line of sight to it, and its shadows are cast by that "
+      + "extension with nothing capped or approximated."
+    : "On: each lamp becomes a Smoke & Spectre vision source, so its light "
+      + "stops at the same vision lines sight does - and switches off with "
+      + "its floor, like a token left downstairs.";
   body.append(emitNote);
 
   const glowRow = document.createElement("div");
@@ -1525,13 +1575,28 @@ function renderLighting() {
         (v) => saveConfig((c) => { c.lighting.speed = v; })),
     );
 
-    const shRow = document.createElement("div");
-    shRow.className = "row";
-    shRow.append(check("Walls cast shadows in the glow", lg.shadows,
-      (v) => saveConfig((c) => { c.lighting.shadows = v; })));
-    body.append(shRow);
+    if (forFog) {
+      /* Not offered, because they are not ours to offer. Dynamic Fog
+       * casts the shadows and withholds a secondary light until somebody
+       * can see it; doing either here as well would mean two
+       * differently-shaped answers fighting over one pool of light. */
+      const owned = document.createElement("p");
+      owned.className = "note";
+      owned.textContent = "Shadows, windows and who can see a lamp are all "
+        + "Dynamic Fog's doing in this mode, with no limit on the number of "
+        + "walls - so there is nothing to set here. Switch to Smoke & "
+        + "Spectre and those controls come back, because Smoke has no "
+        + "lighting of its own to use.";
+      body.append(owned);
+    } else {
+      const shRow = document.createElement("div");
+      shRow.className = "row";
+      shRow.append(check("Walls cast shadows in the glow", lg.shadows,
+        (v) => saveConfig((c) => { c.lighting.shadows = v; })));
+      body.append(shRow);
+    }
 
-    if (lg.shadows) {
+    if (lg.shadows && !forFog) {
       const winRow = document.createElement("div");
       winRow.className = "row";
       winRow.append(check("Windows stop light too", lg.windowsBlockLight,
@@ -1562,22 +1627,29 @@ function renderLighting() {
       body.append(capNote);
     }
 
-    const seenRow = document.createElement("div");
-    seenRow.className = "row";
-    seenRow.append(check("Only light what a token can see", lg.seenOnly,
-      (v) => saveConfig((c) => { c.lighting.seenOnly = v; })));
-    body.append(seenRow);
+    if (!forFog) {
+      const seenRow = document.createElement("div");
+      seenRow.className = "row";
+      seenRow.append(check("Only light what a token can see", lg.seenOnly,
+        (v) => saveConfig((c) => { c.lighting.seenOnly = v; })));
+      body.append(seenRow);
+    }
 
-    const seenNote = document.createElement("p");
-    seenNote.className = "note";
-    seenNote.textContent = lg.seenOnly
-      ? "A lamp waits until a token with vision has line of sight to it, and "
-        + "lights only the part of its pool that token can see - what Dynamic "
-        + "Fog calls a secondary light. Without it an unexplored building "
-        + "glows room by room through the fog and gives away its own plan."
-      : "Every lamp on this floor is lit whether or not anyone has been in "
-        + "the room, so the building's plan shows through the fog.";
-    body.append(seenNote);
+    if (!forFog) {
+      const seenNote = document.createElement("p");
+      seenNote.className = "note";
+      seenNote.textContent = lg.seenOnly
+        ? "A lamp waits until a token with vision has line of sight to it, "
+          + "and lights only the part of its pool that token can see - what "
+          + "Dynamic Fog calls a secondary light, done here because Smoke "
+          + "has nothing like it. Distance does not come into it: a lit area "
+          + "is visible from across the map as long as nothing stands in the "
+          + "way. Without this an unexplored building glows room by room "
+          + "through the fog and gives away its own plan."
+        : "Every lamp on this floor is lit whether or not anyone has been in "
+          + "the room, so the building's plan shows through the fog.";
+      body.append(seenNote);
+    }
 
     /* The colour the file gave each lamp is normally the right one --
      * Dungeon Alchemist writes a warm candle white, and a dungeon full of
@@ -2855,8 +2927,64 @@ function lampMarker(light, slot, label, dpi) {
     .build();
 }
 
+/* `for` records which fog extension the item was built for, so that
+ * switching the dropdown can delete what is now the wrong shape and
+ * rebuild it rather than leaving two formats in one scene. Lamps carry
+ * it too but do not act on it -- what a lamp EMITS is applied in place
+ * by planLampEmission, so a lamp never needs rebuilding for a switch. */
 const stampFor = (slot, source, kind, extra) =>
-  ({ [WALL_KEY]: { layer: slot, source, kind, ...extra } });
+  ({ [WALL_KEY]: { layer: slot, source, kind, for: cfg.fogSystem, ...extra } });
+
+const WALL_COLOUR = "#222222";
+const DOOR_COLOUR = "#ff6b3d";
+
+/* Dynamic Fog's walls are the NATIVE Owlbear fog shapes -- "walls are
+ * automatically created from the fog shapes of the native fog tools", in
+ * its own words -- so a wall is a PATH on the FOG layer and there is no
+ * namespaced flag to set. A door is a LINE there carrying its door
+ * metadata. Built from the same stored geometry the Smoke vision lines
+ * are, so switching systems rebuilds rather than re-imports. */
+const fogWallItem = (points, kind, slot, label, stroke) =>
+  buildPath()
+    .commands([
+      [Command.MOVE, points[0].x, points[0].y],
+      ...points.slice(1).map((p) => [Command.LINE, p.x, p.y]),
+    ])
+    .fillOpacity(0)
+    .strokeColor(WALL_COLOUR)
+    .strokeOpacity(1)
+    .strokeWidth(stroke)
+    .layer("FOG")
+    .name(`${label} ${kind}`)
+    .metadata(stampFor(slot, label, kind))
+    .build();
+
+const fogDoorItem = (points, kind, blocking, slot, label, stroke) => {
+  const a = points[0];
+  const b = points[points.length - 1];
+  return buildLine()
+    .startPosition(a)
+    .endPosition(b)
+    .strokeColor(DOOR_COLOUR)
+    .strokeOpacity(1)
+    .strokeWidth(stroke)
+    .layer("FOG")
+    .name(`${label} ${kind}${blocking ? "" : " (open)"}`)
+    .metadata({
+      ...stampFor(slot, label, kind),
+      [FOG_DOORS_KEY]: [{
+        // A portal imported open is a door standing open, which is the
+        // same thing as one Dynamic Fog has been told to open. A WINDOW
+        // has no counterpart here -- Dynamic Fog has no window -- so it
+        // arrives as a door that is shut, which blocks sight and light
+        // exactly as a window should.
+        open: !blocking,
+        start: { index: 0, distance: 0 },
+        end: { index: 0, distance: Math.hypot(b.x - a.x, b.y - a.y) },
+      }],
+    })
+    .build();
+};
 
 /* A single non-finite coordinate makes the host reject the whole batch,
  * and it rejects without saying which item or why. Naming the cause here

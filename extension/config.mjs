@@ -110,26 +110,35 @@ export const SCHEMA_VERSION = 1;
  */
 export const PROJECTOR_SOURCES = ["synced", "viewport", "manual"];
 
-/* THERE IS ONLY ONE WALL FORMAT, and it is Smoke & Spectre's.
+/* WHICH FOG EXTENSION RUNS THE TABLE.
  *
- * There used to be a choice of three -- Smoke, the official Dynamic Fog,
- * or both -- because nothing in Owlbear is natively a wall: the SDK
- * exports `buildWall()` but the host refuses the item type, so vision is
- * whatever a fog extension reads, and the two read entirely different
- * things.
+ * Nothing in Owlbear is natively a wall or a light. The SDK exports
+ * buildWall() and buildLight() and the host refuses both, so vision and
+ * lighting belong to whichever fog extension is installed -- and the two
+ * common ones are not alike. They are not two spellings of the same
+ * thing; they are two different division of labour:
  *
- * Producing both turned out to be worse than producing either. The two
- * sets are separate items created in separate writes, so on load they
- * appear a frame or two apart and out of step with each other, and a
- * floor switch deletes and rebuilds twice as much. Two overlapping sets
- * of wall markers on one map looked broken, because it was.
+ *   "smoke"  Smoke & Spectre reads its own vision lines: a CURVE on the
+ *       POINTER layer carrying com.battle-system.smoke/* flags. It has
+ *       no lighting system this extension can drive, so the light, its
+ *       occlusion and the question of who can see it are all ours, done
+ *       in a shader.
+ *   "fog"    The official Dynamic Fog derives its walls from the NATIVE
+ *       Owlbear fog shapes -- a PATH on the FOG layer -- and has a real
+ *       lighting system of its own, including primary and secondary
+ *       lights. A secondary light "only affects fog that can be seen by
+ *       a primary light", which is exactly the rule a lamp wants, done
+ *       properly by the extension whose job it is. So in this mode the
+ *       occlusion and the visibility are ITS work and only the flicker
+ *       is ours.
  *
- * So the choice is gone and Smoke is the answer: fog of war, line of
- * sight, and the lamps all go through it. If this ever needs to target
- * Dynamic Fog instead, that is a replacement of one format with another,
- * not a setting -- and the thing to resurrect is the geometry recorded in
- * the save format, which is already format-neutral.
+ * ONE OR THE OTHER, never both. There used to be a third choice that
+ * produced both formats at once, and it was the worst of the three: two
+ * sets of wall items created in two writes, arriving a frame or two
+ * apart and sitting on the map out of step with each other, with every
+ * floor switch deleting and rebuilding twice as much.
  */
+export const FOG_SYSTEMS = ["smoke", "fog"];
 
 export function defaultLayer(i) {
   return {
@@ -193,6 +202,7 @@ export function defaultConfig() {
      * whenever the floor changes. The scene's own `filled` setting is
      * never touched. */
     buildingFog: false,
+    fogSystem: "smoke",
     /* The lamps.
      *
      * Two separate things, because they fail in different ways and the
@@ -400,11 +410,7 @@ export function normaliseConfig(raw) {
   const d = defaultConfig();
   if (!raw || typeof raw !== "object") return d;
   const { version, projector, layers, parallax,
-          windowsFromOpenPortals, buildingFog, lighting,
-          // Dropped: there is only one wall format now. Pulled out of
-          // `rest` rather than preserved, so an old scene's setting does
-          // not come back the next time this config is written.
-          fogSystem,
+          windowsFromOpenPortals, buildingFog, lighting, fogSystem,
           ...rest } = raw;
   const p = (projector && typeof projector === "object") ? projector : {};
   const { source, useTrackerExtensionRect, manualRect, heightCm, cellMm,
@@ -435,6 +441,9 @@ export function normaliseConfig(raw) {
     parallax: bool(parallax, d.parallax),
     windowsFromOpenPortals: bool(windowsFromOpenPortals, d.windowsFromOpenPortals),
     buildingFog: bool(buildingFog, d.buildingFog),
+    /* "both" was a real value once and is no longer; a scene carrying it
+     * lands on Smoke, which is what it was doing most of anyway. */
+    fogSystem: FOG_SYSTEMS.includes(fogSystem) ? fogSystem : d.fogSystem,
     lighting: normaliseLighting(lighting, d.lighting),
     projector: {
       ...prest,
