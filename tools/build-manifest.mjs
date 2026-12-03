@@ -91,16 +91,16 @@ function stamp(dir, id) {
     const file = join(dir, name);
     let text = readFileSync(file, "utf8");
     text = text
-      /* Script and stylesheet references inside HTML -- but NEVER in
-       * index.html. That file is fetched through the manifest's popover
-       * URL, which carries no query, so the browser caches it; a stamp
+      /* Script and stylesheet references inside HTML -- but never in an
+       * entry page. Those are fetched through the manifest, by a URL
+       * that carries no query, so the browser caches them; a stamp
        * written into a cached file is a stale stamp, and pointed at a
        * main.js the browser also had cached. Stamping it achieved
        * exactly nothing, twice. It is left plain, and the build id shown
        * in the panel is what makes its staleness visible instead. */
       .replace(/\b(src|href)="(?!https?:|\/\/|#)([^"?#]+\.(?:js|mjs|css|svg))"/g,
                (_, attr, ref) =>
-                 name === "index.html" ? `${attr}="${ref}"` : `${attr}="${ref}?v=${id}"`)
+                 ENTRY_PAGES.has(name) ? `${attr}="${ref}"` : `${attr}="${ref}?v=${id}"`)
       // import ... from "./config.mjs"
       .replace(/from\s+"(\.\/[^"?]+\.m?js)"/g,
                (_, ref) => `from "${ref}?v=${id}"`)
@@ -111,6 +111,14 @@ function stamp(dir, id) {
     writeFileSync(file, text);
   }
 }
+
+/* The two pages Owlbear fetches through the manifest, rather than
+ * through a reference this build controls. Both are reached by a URL with
+ * no query string, so the browser caches them, so a stamp written inside
+ * them is a stale stamp handed out for ten minutes -- pointing at files
+ * the browser had also already cached. See the note in index.html. The
+ * MODULES they import are still stamped, which is where it mattered. */
+const ENTRY_PAGES = new Set(["index.html", "background.html"]);
 
 const buildId = hashOf(outDir);
 stamp(outDir, buildId);

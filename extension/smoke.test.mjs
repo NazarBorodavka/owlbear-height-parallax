@@ -86,7 +86,8 @@ test("the backup lives in this extension's namespace, not Smoke's", () => {
 /* Which floor's walls exist                                           */
 /* ------------------------------------------------------------------ */
 import {
-  activeFloorSlot, planWallPresence, geometryPoints,
+  activeFloorSlot, planWallPresence, geometryPoints, planLampEmission,
+  SMOKE_VISION_KEYS, FOG_LIGHT_KEY,
 } from "./smoke.mjs";
 
 const WALL_KEY = "com.candlewickstudio.heightlayers/importedWall";
@@ -101,6 +102,8 @@ const building = (...enabled) => {
       { kind: "wall", blocks: true, p: [i * 10, 0, i * 10, 100] },
       { kind: "door", blocks: false, p: [i * 10, 100, i * 10, 150] },
     ];
+    c.layers[i].lights = [{ x: i * 10, y: 50, range: 4, intensity: 3,
+                            color: "ffFFEBBF" }];
   });
   return c;
 };
@@ -142,9 +145,34 @@ test("nothing is rebuilt while the floor already has its walls", () => {
   assert.deepEqual(build, []);
 });
 
-test("lights are left alone: they follow the ordinary visibility rule", () => {
+test("a lamp on another floor is deleted, like that floor's walls", () => {
+  /* A lamp is a vision source, so one left behind lights a floor nobody
+   * is looking at -- and under Dynamic Fog, which reads its own walls and
+   * not the ones this extension writes, it lit that floor straight
+   * through them. */
   const { remove } = plan(building(), [item("l", 0, "light"), item("w", 0)]);
-  assert.deepEqual(remove, ["w"]);
+  assert.deepEqual(remove, ["l", "w"]);
+});
+
+test("the shown floor's lamps are rebuilt with its walls", () => {
+  const cfg = building(true, false, false);        // the ground floor
+  const { lights, slot } = plan(cfg, [item("f1", 1)]);
+  assert.equal(slot, 0);
+  assert.deepEqual(lights, [{ x: 0, y: 50, range: 4, intensity: 3,
+                              color: "ffFFEBBF" }]);
+});
+
+test("lamps already on the shown floor are not built again", () => {
+  // Walls and lamps are counted separately: a floor can legitimately
+  // have walls and no lamps, and rebuilding either forever is the bug
+  // this guards.
+  const { build, lights } = plan(building(), [item("w", 2), item("l", 2, "light")]);
+  assert.deepEqual(build, []);
+  assert.deepEqual(lights, []);
+
+  const noLamp = plan(building(), [item("w", 2)]);
+  assert.deepEqual(noLamp.build, [], "its walls are there");
+  assert.equal(noLamp.lights.length, 1, "its lamp is not");
 });
 
 test("with no floor shown, every wall is removed and none built", () => {
@@ -224,4 +252,99 @@ test("with no floor shown, every vision token goes dark", () => {
   const cfg = building(false, false, false);
   const plan = visionPlan(cfg, [tok("a", 0, true), tok("b", 5, true)]);
   assert.deepEqual(plan.map((u) => u.hasVision), [false, false]);
+});
+
+/* ------------------------------------------------------------------ */
+/* What a lamp emits                                                   */
+/* ------------------------------------------------------------------ */
+/* The complaint this answers, in the GM's own words: the lamps work, but
+ * "they ignore the walls and layer hierarchy since they are working
+ * through fog rather than smoke and spectre". They carried Dynamic Fog's
+ * light metadata, and Dynamic Fog reads Dynamic Fog's walls -- of which
+ * there were none, because the import writes Smoke's. So the light went
+ * through every wall, on every floor at once. */
+const LIGHT_KEY = "com.candlewickstudio.heightlayers/light";
+const lamp = (id, slot, md = {}) => ({
+  id,
+  metadata: {
+    [WALL_KEY]: { layer: slot, kind: "light" },
+    [LIGHT_KEY]: { range: 4, intensity: 3, color: "ffFFEBBF" },
+    ...md,
+  },
+});
+const emission = (cfg, items) =>
+  planLampEmission(cfg, items, { lightKey: LIGHT_KEY, wallKey: WALL_KEY,
+                                 dpi: 150, feetPerCell: 5 });
+const lit = (...enabled) => {
+  const c = building(...enabled);
+  c.lighting.emit = true;
+  return c;
+};
+
+test("a lamp emits in Smoke's format, every value a string", () => {
+  const [u] = emission(lit(), [lamp("l", 2)]);
+  assert.equal(u.set[SMOKE_VISION_KEY], true, "the switch itself is a boolean");
+  // Four cells at five feet a cell. Universal VTT states a lamp's reach
+  // in cells and Smoke states a range in feet; not reconciling them makes
+  // a four-cell lamp a four-FOOT lamp, which lights nothing.
+  assert.equal(u.set[SMOKE_VISION_KEYS.range], "20");
+  for (const k of Object.values(SMOKE_VISION_KEYS)) {
+    assert.equal(typeof u.set[k], "string", k);
+  }
+  assert.ok(u.unset.includes(FOG_LIGHT_KEY),
+            "and not in the format that ignored the walls");
+});
+
+test("a lamp on another floor emits nothing", () => {
+  // The whole "layer hierarchy" half of it. The lamp also carries its
+  // floor's height, so planTokenVision switches it off for the same
+  // reason a mini left downstairs is switched off.
+  const [u] = emission(lit(), [lamp("down", 0, { [SMOKE_VISION_KEY]: true })]);
+  assert.deepEqual(u.set, {});
+  assert.ok(u.unset.includes(SMOKE_VISION_KEY));
+});
+
+test("switching emission off strips the keys back out", () => {
+  const off = building();                       // lighting.emit defaults off
+  const [u] = emission(off, [lamp("l", 2, { [SMOKE_VISION_KEY]: true })]);
+  assert.deepEqual(u.set, {});
+  assert.ok(u.unset.includes(SMOKE_VISION_KEY));
+});
+
+test("a Dynamic Fog table gets Dynamic Fog's light instead", () => {
+  const c = lit();
+  c.fogSystem = "fog";
+  const [u] = emission(c, [lamp("l", 2)]);
+  assert.equal(u.set[FOG_LIGHT_KEY].attenuationRadius, 600, "4 cells at dpi 150");
+  assert.equal(u.set[SMOKE_VISION_KEY], undefined);
+  assert.ok(u.unset.includes(SMOKE_VISION_KEY));
+});
+
+test("a table running both gets both", () => {
+  const c = lit();
+  c.fogSystem = "both";
+  const [u] = emission(c, [lamp("l", 2)]);
+  assert.equal(u.set[SMOKE_VISION_KEY], true);
+  assert.ok(u.set[FOG_LIGHT_KEY]);
+  assert.deepEqual(u.unset, []);
+});
+
+test("a lamp already in the right state is not rewritten", () => {
+  /* The hot path. This runs whenever the scene's items change, which is
+   * every frame of a token drag, and every update is a scene write echoed
+   * to every client. Reporting no-ops would have one mini being dragged
+   * rewrite every lamp in the building, forever. */
+  const cfg = lit();
+  const [u] = emission(cfg, [lamp("l", 2)]);
+  const settled = lamp("l", 2, u.set);
+  assert.deepEqual(emission(cfg, [settled]), [],
+                   "a settled lamp produces no update at all");
+});
+
+test("nothing that is not a lamp is touched", () => {
+  assert.deepEqual(emission(lit(), [
+    item("w", 2),                                    // a wall
+    { id: "mini", metadata: { [SMOKE_VISION_KEY]: true } },   // a token
+    { id: "bare" },
+  ]), []);
 });

@@ -11,5 +11,6 @@
     "popover": "/index.html",
     "width": 360,
     "height": 520
-  }
+  },
+  "background_url": "/background.html"
 }

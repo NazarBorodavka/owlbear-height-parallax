@@ -1,0 +1,401 @@
+/* The pool of light under a lamp, and the shadows the walls cast in it.
+ *
+ * WHY THIS EXISTS AT ALL. A map file brings its lamps along, and handing
+ * them to a fog extension gets them half right: Dynamic Fog will light
+ * the map from them, but it reads its OWN walls, and this extension
+ * writes Smoke & Spectre's. So the light poured straight through every
+ * wall, and through every floor at once, because nothing in that
+ * extension knows this one has floors.
+ *
+ * Owlbear does have a real escape hatch for this, found by reading the
+ * Weather extension: an EFFECT item carries a fragment shader (SKSL,
+ * Skia's shading language) and the host feeds it a `time` uniform every
+ * frame. That is a per-frame animation budget for free -- no item writes,
+ * no polling -- and it is the only way to get something that flickers.
+ *
+ * Two things follow from owning the shader rather than borrowing a fog
+ * extension's lighting:
+ *
+ *  1. ANIMATION. A candle is not a steady disc. The flicker here is
+ *     smoothed value noise plus a faster ripple, seeded per lamp so that
+ *     two sconces on the same wall do not pulse in lockstep.
+ *
+ *  2. SHADOWS WE CONTROL. The floor's wall segments are already kept in
+ *     the save format, so they can be handed to the shader as uniforms
+ *     and the light can be occluded properly -- by the same lines Smoke
+ *     uses for sight, on the floor being shown and no other. That is the
+ *     part a borrowed lighting system could not do.
+ *
+ * Nothing here imports Owlbear, so all of it is unit-testable: this
+ * module decides what the glows should be, and background.js is the only
+ * thing that talks to the scene.
+ */
+import { LIGHT_KEY } from "./config.mjs";
+
+
+/* How many wall segments one lamp's glow can be occluded by.
+ *
+ * The shader cannot loop over a uniform ARRAY -- the SDK's Uniform value
+ * is a single number, Vector2, Vector3 or Matrix, with no array form --
+ * so every occluder is its own pair of uniforms and the loop is unrolled
+ * into generated source. That makes this a real cost: the generated
+ * shader grows with it, and each segment is tested three times per pixel
+ * for the penumbra. Twelve covers a room and its doorways, which is what
+ * a lamp's reach actually contains. */
+export const MAX_OCCLUDERS = 12;
+
+/* How the background page tells the panel whether the glow is actually
+ * running. "The lamps are not glowing" has several causes that look
+ * identical from the panel -- the host refusing EFFECT items, Skia
+ * refusing to compile the shader, no lamps on this floor -- and a shader
+ * that fails to compile draws nothing and reports nothing, so without a
+ * message there is no way to tell them apart. */
+export const GLOW_CHANNEL = "com.candlewickstudio.heightlayers/glow";
+
+/* How wide the soft edge of a shadow is, as a fraction of the glow's
+ * radius. Three rays are traced per pixel -- centre and one to each side
+ * -- so a pixel the wall only half blocks comes out half lit. */
+const PENUMBRA = 0.035;
+
+/* A Universal VTT colour.
+ *
+ * Dungeon Alchemist writes AARRGGBB ("ffFFEBBF", a warm candle white),
+ * but the format is used by other tools that write plain RRGGBB, and a
+ * leading alpha read as red turns every lamp a dim grey-blue. Length is
+ * the only thing that distinguishes them, so it is what decides.
+ */
+export function parseLightColour(raw) {
+  if (typeof raw !== "string") return null;
+  const hex = raw.trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]+$/.test(hex)) return null;
+  const rgb = hex.length === 8 ? hex.slice(2)
+            : hex.length === 6 ? hex
+            : hex.length === 3 ? hex.split("").map((c) => c + c).join("")
+            : null;
+  if (!rgb) return null;
+  const n = parseInt(rgb, 16);
+  return {
+    r: ((n >> 16) & 255) / 255,
+    g: ((n >> 8) & 255) / 255,
+    b: (n & 255) / 255,
+  };
+}
+
+const WARM = { r: 1, g: 0.92, b: 0.75 };   // when a file gave no colour
+
+/* Dungeon Alchemist's intensity is on a scale of its own -- 3 for a
+ * candle, 6 for a hearth, with nothing to say where the top is. Dividing
+ * by 6 puts the brightest lamp it writes at full strength and a candle
+ * at half, which matches how they look in its own renderer. The floor
+ * keeps a lamp the file marked very dim from vanishing entirely. */
+export function lightBrightness(intensity, mult = 1) {
+  const i = Number.isFinite(intensity) && intensity > 0 ? intensity : 1;
+  return Math.min(1, Math.max(0.08, (i / 6) * mult));
+}
+
+/* The glow's reach in scene units. `range` is in grid cells, like every
+ * other length in a Universal VTT file. */
+export function lightRadius(range, dpi, mult = 1) {
+  const r = Number.isFinite(range) && range > 0 ? range : 1;
+  return Math.max(dpi * 0.25, r * dpi * mult);
+}
+
+/* A stable per-lamp number, so the flicker of two lamps standing
+ * together is decorrelated and stays decorrelated across reloads. Item
+ * ids are the only thing to hand that is stable and distinct. */
+export function seedFrom(id) {
+  let h = 2166136261;
+  for (let i = 0; i < String(id).length; i++) {
+    h ^= String(id).charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 100000) / 1000;      // 0..100, a float
+}
+
+/* ------------------------------------------------------------------ */
+/* Occluders                                                           */
+/* ------------------------------------------------------------------ */
+
+/* The saved geometry is [{ kind, blocks, p: [x0,y0,x1,y1,...] }] -- a
+ * polyline per wall. The shader wants individual segments. */
+export function geometrySegments(geometry) {
+  const out = [];
+  for (const g of geometry || []) {
+    if (!g || !Array.isArray(g.p)) continue;
+    // An open door blocks nothing, and neither does a window: both are
+    // imported with `blocks` false and must not cast a shadow, or a lit
+    // room would have a black bar across its doorway.
+    if (g.blocks === false) continue;
+    for (let i = 0; i + 3 < g.p.length; i += 2) {
+      const a = { x: g.p[i], y: g.p[i + 1] };
+      const b = { x: g.p[i + 2], y: g.p[i + 3] };
+      if (![a.x, a.y, b.x, b.y].every(Number.isFinite)) continue;
+      if (a.x === b.x && a.y === b.y) continue;
+      out.push([a, b]);
+    }
+  }
+  return out;
+}
+
+/* Shortest distance from a point to a segment. Used to decide which
+ * segments are close enough to matter, which is what keeps the count
+ * inside MAX_OCCLUDERS without dropping a wall that was going to cast. */
+function distToSegment(p, a, b) {
+  const vx = b.x - a.x, vy = b.y - a.y;
+  const len2 = vx * vx + vy * vy;
+  let t = len2 === 0 ? 0 : ((p.x - a.x) * vx + (p.y - a.y) * vy) / len2;
+  t = Math.min(1, Math.max(0, t));
+  const dx = p.x - (a.x + t * vx), dy = p.y - (a.y + t * vy);
+  return Math.hypot(dx, dy);
+}
+
+/* The segments that can shadow a glow at `centre` of radius `radius`,
+ * nearest first, in the glow box's own coordinates.
+ *
+ * Box-local rather than scene coordinates because that is the space the
+ * shader works in: an EFFECT's shader is handed coordinates from 0 to
+ * `size`, so handing it scene coordinates would mean passing the box's
+ * origin too and subtracting it per pixel, for nothing. */
+export function occludersFor(centre, radius, segments, max = MAX_OCCLUDERS) {
+  const near = [];
+  for (const [a, b] of segments) {
+    const d = distToSegment(centre, a, b);
+    if (d > radius) continue;
+    near.push({ d, a, b });
+  }
+  near.sort((x, y) => x.d - y.d);
+  const ox = centre.x - radius, oy = centre.y - radius;
+  return near.slice(0, max).map(({ a, b }) => [
+    { x: a.x - ox, y: a.y - oy },
+    { x: b.x - ox, y: b.y - oy },
+  ]);
+}
+
+/* ------------------------------------------------------------------ */
+/* The shader                                                          */
+/* ------------------------------------------------------------------ */
+
+/* `size` and `time` are declared but never passed: the host supplies
+ * them, which is the whole reason an animated effect is possible at all.
+ * `size` is the item's extent in pixels and `time` advances in seconds. */
+function uniformBlock() {
+  const segs = [];
+  for (let i = 0; i < MAX_OCCLUDERS; i++) {
+    segs.push(`uniform vec2 segA${i};\nuniform vec2 segB${i};`);
+  }
+  return `
+uniform vec2 size;
+uniform float time;
+
+uniform vec3 tint;
+uniform float brightness;
+uniform float flicker;
+uniform float rate;
+uniform float seed;
+uniform float segCount;
+${segs.join("\n")}
+`;
+}
+
+/* Does the wall (a,b) stand between the lamp at p0 and the pixel at p1?
+ *
+ * The standard 2D segment-segment crossing, solved for both parameters:
+ * t along the light ray and u along the wall, both of which have to land
+ * strictly inside their segment for the wall to be in the way. The
+ * near-zero denominator case is a wall exactly parallel to the ray,
+ * which blocks nothing of measurable width. */
+const CROSS_FN = `
+float crosses(vec2 a, vec2 b, vec2 p0, vec2 p1) {
+  vec2 r = p1 - p0;
+  vec2 s = b - a;
+  float denom = r.x * s.y - r.y * s.x;
+  if (abs(denom) < 0.0001) return 0.0;
+  vec2 d = a - p0;
+  float t = (d.x * s.y - d.y * s.x) / denom;
+  float u = (d.x * r.y - d.y * r.x) / denom;
+  if (t > 0.0 && t < 1.0 && u > 0.0 && u < 1.0) return 1.0;
+  return 0.0;
+}
+`;
+
+/* One ray's worth of occlusion, unrolled because the uniforms cannot be
+ * indexed. `segCount` gates the tail so a lamp with three walls near it
+ * does not pay for twelve -- the comparisons still run, but the
+ * intersection arithmetic does not. */
+function shadowFn() {
+  const tests = [];
+  for (let i = 0; i < MAX_OCCLUDERS; i++) {
+    tests.push(`  if (segCount > ${i}.5 && hit < 0.5) `
+      + `hit = crosses(segA${i}, segB${i}, p0, p1);`);
+  }
+  return `
+float rayBlocked(vec2 p0, vec2 p1) {
+  float hit = 0.0;
+${tests.join("\n")}
+  return hit;
+}
+`;
+}
+
+/* Smoothed value noise in one dimension.
+ *
+ * A candle does not strobe, it wanders, so the flicker has to be
+ * correlated between frames -- plain per-frame randomness reads as
+ * television static. Interpolating between hashed integers with a
+ * smoothstep gives a wander; the faster sine added on top in main() is
+ * the flame's edge moving, which keeps it from looking like breathing.
+ */
+const NOISE_FN = `
+float hash11(float n) {
+  return fract(sin(n * 127.1) * 43758.5453123);
+}
+float wobble(float t) {
+  float i = floor(t);
+  float f = fract(t);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(hash11(i), hash11(i + 1.0), f);
+}
+`;
+
+const MAIN = `
+half4 main(float2 coord) {
+  vec2 c = size * 0.5;
+  float R = min(c.x, c.y);
+  vec2 v = coord - c;
+  float dist = length(v);
+  float d = dist / max(R, 1.0);
+  if (d > 1.0) return vec4(0.0);
+
+  /* Falloff. Shaped to reach exactly zero at the rim rather than being
+   * clipped there: a clipped falloff leaves a visible disc edge, which
+   * on a projector reads as a grey circle painted on the table. */
+  float fall = 1.0 - d;
+  fall = fall * fall * (3.0 - 2.0 * fall);
+
+  /* Three rays for a penumbra: a pixel only one of them reaches comes
+   * out a third lit, which is enough to take the staircase off a
+   * shadow's edge without tracing a fan of them. */
+  float lit = 1.0;
+  if (segCount > 0.5) {
+    vec2 dir = dist > 0.001 ? v / dist : vec2(1.0, 0.0);
+    vec2 perp = vec2(-dir.y, dir.x) * R * ${PENUMBRA};
+    /* The ray starts just off the flame. A sconce sits ON the wall it is
+     * mounted to, so a ray starting exactly at the lamp crosses that
+     * wall immediately and the lamp blacks itself out. */
+    vec2 p0 = c + dir * min(R * 0.06, dist);
+    float blocked = rayBlocked(p0, coord)
+                  + rayBlocked(p0 + perp, coord + perp)
+                  + rayBlocked(p0 - perp, coord - perp);
+    lit = 1.0 - blocked / 3.0;
+  }
+
+  float f = 1.0
+    + flicker * (wobble(time * rate + seed) - 0.5) * 1.1
+    + flicker * 0.18 * sin(time * rate * 6.7 + seed * 11.0);
+
+  float a = clamp(brightness * fall * max(f, 0.0) * lit, 0.0, 1.0);
+  /* Premultiplied -- rgb already scaled by the coverage -- which is what
+   * a Skia runtime shader returns. Declared half4 and returned as vec4,
+   * which is the form a working Owlbear effect uses; SkSL narrows it.
+   * Blended with PLUS so the lamp brightens the map underneath instead of
+   * tinting it towards the flame's colour. */
+  return vec4(tint * a, a);
+}
+`;
+
+export const GLOW_SKSL =
+  uniformBlock() + NOISE_FN + CROSS_FN + shadowFn() + MAIN;
+
+/* ------------------------------------------------------------------ */
+/* Planning                                                            */
+/* ------------------------------------------------------------------ */
+
+/* What the glow for one lamp should be, or null if it should not exist.
+ *
+ * `marker` is the live scene item, so a lamp the GM dragged somewhere
+ * better glows where it now is rather than where the file put it.
+ */
+export function glowFor(marker, { lighting, dpi, segments = [] }) {
+  if (!marker || !marker.position) return null;
+  const spec = (marker.metadata || {})[LIGHT_KEY] || {};
+  const radius = lightRadius(spec.range, dpi, lighting.radius);
+  if (!(radius > 0) || !Number.isFinite(marker.position.x)
+      || !Number.isFinite(marker.position.y)) return null;
+
+  const centre = { x: marker.position.x, y: marker.position.y };
+  const rgb = (lighting.tint ? parseLightColour(lighting.tint) : null)
+    || parseLightColour(spec.color) || WARM;
+  const occ = lighting.shadows
+    ? occludersFor(centre, radius, segments) : [];
+
+  const uniforms = [
+    { name: "tint", value: { x: rgb.r, y: rgb.g, z: rgb.b } },
+    { name: "brightness", value: lightBrightness(spec.intensity, lighting.brightness) },
+    { name: "flicker", value: lighting.flicker },
+    // A touch over two cycles a second at the default speed: slow enough
+    // to read as a flame rather than a fault, fast enough to be alive.
+    { name: "rate", value: 2.2 * lighting.speed },
+    { name: "seed", value: seedFrom(marker.id) },
+    { name: "segCount", value: occ.length },
+  ];
+  for (let i = 0; i < MAX_OCCLUDERS; i++) {
+    const s = occ[i];
+    uniforms.push({ name: `segA${i}`, value: s ? { x: s[0].x, y: s[0].y } : { x: 0, y: 0 } });
+    uniforms.push({ name: `segB${i}`, value: s ? { x: s[1].x, y: s[1].y } : { x: 0, y: 0 } });
+  }
+
+  return {
+    of: marker.id,
+    // A standalone effect "takes the width, height and position values of
+    // the item and draws a rectangle", so position is the rectangle's
+    // corner and the lamp is at its middle.
+    position: { x: centre.x - radius, y: centre.y - radius },
+    width: radius * 2,
+    height: radius * 2,
+    uniforms,
+  };
+}
+
+/* Every glow the scene should currently have.
+ *
+ * `markers` is already filtered to the floor being shown by the caller,
+ * because which floor that is belongs to the floor logic and not here.
+ */
+export function planGlows(markers, opts) {
+  if (!opts.lighting.glow) return [];
+  const out = [];
+  for (const m of markers) {
+    const g = glowFor(m, opts);
+    if (g) out.push(g);
+  }
+  return out;
+}
+
+/* What changed since last time.
+ *
+ * Local items are cheap but not free, and the scene emits a change for
+ * every token drag, so rebuilding every glow on every event would mean
+ * tearing down and recreating a dozen shaders several times a second.
+ * Comparing the plans means a token walking past a lamp costs one string
+ * compare. The flicker survives a rebuild regardless -- `time` is the
+ * host's clock, not an item's -- but the churn is not worth paying.
+ */
+export function diffGlows(plan, previous) {
+  const key = (g) => JSON.stringify(g);
+  const now = new Map(plan.map((g) => [g.of, key(g)]));
+  const was = previous instanceof Map ? previous : new Map();
+  const changed = [];
+  for (const [id, k] of now) if (was.get(id) !== k) changed.push(id);
+  const gone = [];
+  for (const id of was.keys()) if (!now.has(id)) gone.push(id);
+  return {
+    add: plan.filter((g) => changed.includes(g.of)),
+    /* A changed glow is removed and re-added: an effect's uniforms can be
+     * updated in place, but its position and size cannot, and a lamp
+     * whose radius multiplier moved changes both. A glow that is merely
+     * NEW has nothing to remove, which is the common case on the first
+     * pass after a scene opens. */
+    remove: [...gone, ...changed.filter((id) => was.has(id))],
+    next: now,
+  };
+}

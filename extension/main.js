@@ -30,7 +30,8 @@ import OBR, {
   Command,
 } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import {
-  CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, FOG_KEY, TRACKER_RECT_KEY,
+  CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, FOG_KEY, LIGHT_KEY,
+  TRACKER_RECT_KEY,
   HEIGHT_STEP, HEIGHT_MAX, itemLayerMember,
   defaultConfig, normaliseConfig, snapHeight, isConfigured, itemHeight,
   viewpointHeightCells, maxUsefulHeightCells, displacementFactor,
@@ -46,11 +47,14 @@ import {
 import {
   SMOKE_ELEVATION_KEY, SMOKE_BACKUP_KEY, regionsForLayers, readRegions,
   mergeRegions, depthForSlot, activeFloorSlot, planWallPresence,
-  geometryPoints, ACTIVE_LAYER, planTokenVision,
+  geometryPoints, ACTIVE_LAYER, planTokenVision, planLampEmission,
   SMOKE_VISION_KEY, VISION_OFF_KEY,
 } from "./smoke.mjs";
 import { PARALLAX_BASE_KEY, planParallax } from "./parallax.mjs";
 import { footprintPolygons, fogCommands } from "./footprint.mjs";
+import {
+  GLOW_CHANNEL, lightRadius, lightBrightness, parseLightColour,
+} from "./lightfx.mjs";
 
 /* Replaced with a content hash by tools/build-manifest.mjs, and shown in
  * the panel so that "which build is this" never has to be guessed at
@@ -113,6 +117,7 @@ let viewportRect = null;     // this client's visible scene rect, read on demand
 let syncMine = false;        // THIS client is broadcasting its view
 let syncOthers = false;      // some OTHER client in the party is
 let syncActive = false;      // either of the above
+let glowState = null;        // what the background page last reported
 
 /* ------------------------------------------------------------------ */
 /* Scene state                                                         */
@@ -133,6 +138,7 @@ function adoptMetadata(meta) {
   void syncVisibility();
   void syncWallActivation();
   void syncTokenVision();
+  void syncLampEmission();
   void syncFogColour();
   void syncBuildingFog();
   updateParallaxLoop();
@@ -268,28 +274,112 @@ async function syncVisibility() {
  */
 let applyingWalls = false;
 
+/* The event-driven wrapper. Reports its own failures, because nothing is
+ * waiting on it: it runs because a layer was toggled, by this client or
+ * another one. */
 async function syncWallActivation() {
   if (!mayWriteVisibility() || applyingWalls) return;
-  const { remove, build, slot } = planWallPresence(cfg, allItems,
-                                                   { wallKey: WALL_KEY });
-  if (!remove.length && !build.length) return;
   applyingWalls = true;
   try {
-    if (remove.length) {
-      await OBR.scene.items.deleteItems(remove);
-    }
-    if (build.length) {
-      const f = cfg.layers[slot];
-      await OBR.scene.items.addItems(build.map((g) =>
-        smokeVisionLine(geometryPoints(g), g.kind, g.blocks !== false, {
-          layer: slot, source: f.label, kind: g.kind,
-        })));
-    }
+    await rebuildFloor();
   } catch (e) {
     setStatus(`Could not update which walls exist: ${describeError(e)}`, "bad");
     recordError(e && e.cause !== undefined ? e.cause : e);
   } finally {
     applyingWalls = false;
+  }
+}
+
+/* Leave exactly the shown floor's walls and lamps in the scene.
+ *
+ * THROWS, and does not take the guard. The import needs both: it has to
+ * be able to await this and to report a failure as part of the import
+ * rather than as a stray message afterwards. That ordering was wrong for
+ * a while and the symptom was a lie -- the rebuild's error was written to
+ * the status line and then overwritten, a second later, by "Imported 3
+ * floor(s)". */
+async function rebuildFloor() {
+  /* Read the scene rather than trusting the cached snapshot. The import
+   * deletes the previous import's walls immediately before calling this,
+   * and `allItems` does not catch up until the change event arrives --
+   * so planning from it saw the deleted walls as still present, decided
+   * the floor already had them, and built nothing at all. */
+  const items = await OBR.scene.items.getItems();
+  const { remove, build, lights, slot } = planWallPresence(cfg, items,
+                                                           { wallKey: WALL_KEY });
+  if (!remove.length && !build.length && !lights.length) return;
+  {
+    if (remove.length) {
+      await OBR.scene.items.deleteItems(remove);
+    }
+    const f = slot === null ? null : cfg.layers[slot];
+    const wantSmoke = cfg.fogSystem === "smoke" || cfg.fogSystem === "both";
+    const wantFog = cfg.fogSystem === "fog" || cfg.fogSystem === "both";
+    const dpi = await gridDpi();
+    const stroke = Math.max(2, dpi / 30);
+    const toAdd = [];
+    for (const g of build) {
+      const points = geometryPoints(g);
+      const blocking = g.blocks !== false;
+      if (wantSmoke) {
+        toAdd.push(smokeVisionLine(points, g.kind, blocking, {
+          layer: slot, source: f.label, kind: g.kind,
+        }));
+      }
+      if (wantFog) {
+        toAdd.push(g.kind === "door" || g.kind === "window"
+          ? fogDoorItem(points, g.kind, blocking, slot, f.label, stroke)
+          : fogWallItem(points, g.kind, slot, f.label, stroke));
+      }
+    }
+    for (const l of lights) toAdd.push(lampMarker(l, slot, f.label, dpi));
+
+    const broken = findBrokenCoordinate(toAdd);
+    if (broken) {
+      throw new Error(`"${broken.name}" came out at a non-numeric position `
+        + `- the scene's grid size could not be measured`);
+    }
+    if (toAdd.length) {
+      await step(`adding ${toAdd.length} wall(s) and lamp(s)`, () =>
+        OBR.scene.items.addItems(toAdd));
+    }
+  }
+}
+
+/* Make each lamp emit, or stop emitting, in whichever fog extension's
+ * format is selected.
+ *
+ * Separate from building the lamps so that the switch in the panel is a
+ * switch: toggling it rewrites the markers in place rather than waiting
+ * for the next floor change. planLampEmission reports only the lamps
+ * whose metadata would actually differ, which is what keeps this off the
+ * hot path -- dragging a token must not rewrite every lamp in the
+ * building. */
+let applyingEmission = false;
+
+async function syncLampEmission() {
+  if (!mayWriteVisibility() || applyingEmission) return;
+  const dpi = await gridDpi();
+  const updates = planLampEmission(cfg, allItems, {
+    lightKey: LIGHT_KEY, wallKey: WALL_KEY, dpi,
+    feetPerCell: gridFeetPerCell,
+  });
+  if (!updates.length) return;
+  applyingEmission = true;
+  try {
+    const byId = new Map(updates.map((u) => [u.id, u]));
+    await OBR.scene.items.updateItems([...byId.keys()], (drafts) => {
+      for (const d of drafts) {
+        const u = byId.get(d.id);
+        if (!u) continue;
+        for (const k of u.unset) delete d.metadata[k];
+        Object.assign(d.metadata, u.set);
+      }
+    });
+  } catch (e) {
+    setStatus(`Could not update the lamps: ${describeError(e)}`, "bad");
+  } finally {
+    applyingEmission = false;
   }
 }
 
@@ -378,6 +468,7 @@ function onItemsChanged(items) {
   void syncVisibility();
   void syncWallActivation();
   void syncTokenVision();
+  void syncLampEmission();
   renderSelection();
 }
 
@@ -502,6 +593,7 @@ function renderAll() {
   renderSelection();
   renderImport();
   renderFog();
+  renderLighting();
   renderProjector();
   renderInspector();
 }
@@ -1283,6 +1375,204 @@ function renderFog() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Lighting                                                            */
+/* ------------------------------------------------------------------ */
+
+/* A labelled slider that reads back the value it is showing.
+ *
+ * `input` rather than `change` so dragging it is live -- these are
+ * settings you tune by looking at the table, and a slider that only
+ * applies on release cannot be tuned that way. Each move is a scene
+ * write, which is why they are coarse: eight to twenty steps, not a
+ * hundred. */
+function slider(label, value, { min, max, step, fmt }, onSet) {
+  const row = document.createElement("div");
+  row.className = "row";
+  const lab = document.createElement("label");
+  lab.className = "grow";
+  const out = document.createElement("span");
+  out.textContent = fmt(value);
+  lab.append(document.createTextNode(`${label} `), out);
+  const r = document.createElement("input");
+  r.type = "range";
+  r.min = String(min); r.max = String(max); r.step = String(step);
+  r.value = String(value);
+  r.addEventListener("input", () => {
+    out.textContent = fmt(Number(r.value));
+    onSet(Number(r.value));
+  });
+  row.append(lab, r);
+  return row;
+}
+
+function renderLighting() {
+  const body = $("lightBody");
+  if (!body) return;
+  body.innerHTML = "";
+  if (!sceneReady) { body.innerHTML = `<p class="note">No scene is open.</p>`; return; }
+
+  const lg = cfg.lighting;
+  const slot = activeFloorSlot(cfg.layers);
+  const lamps = slot === null ? [] : (cfg.layers[slot].lights || []);
+  const badge = $("lightBadge");
+  if (badge) badge.textContent = lamps.length ? String(lamps.length) : "";
+
+  if (slot === null) {
+    const n = document.createElement("p");
+    n.className = "note";
+    n.textContent = "No floor is being shown, so there are no lamps to light.";
+    body.append(n);
+    return;
+  }
+
+  const head = document.createElement("p");
+  head.className = "note";
+  head.textContent = lamps.length
+    ? `${cfg.layers[slot].label} has ${lamps.length} lamp`
+      + `${lamps.length === 1 ? "" : "s"} from its map file.`
+    : `${cfg.layers[slot].label} has no lamps. Import a floor with lights `
+      + `enabled in its export to get some.`;
+  body.append(head);
+  if (!lamps.length) return;
+
+  /* TWO SWITCHES, because they fail differently and are worth being able
+   * to turn off separately. One hands the lamps to a fog extension and
+   * changes what players can SEE; the other is ours and only changes how
+   * the map LOOKS. */
+  const emitRow = document.createElement("div");
+  emitRow.className = "row";
+  emitRow.append(check("Lamps light the map (real vision)", lg.emit,
+    (v) => saveConfig((c) => { c.lighting.emit = v; })));
+  body.append(emitRow);
+
+  const emitNote = document.createElement("p");
+  emitNote.className = "note";
+  emitNote.textContent = cfg.fogSystem === "fog"
+    ? "On: each lamp carries Dynamic Fog's light settings, so it is "
+      + "blocked by the walls Dynamic Fog knows about."
+    : "On: each lamp becomes a Smoke & Spectre vision source, so its "
+      + "light stops at the same vision lines sight does - and switches "
+      + "off with its floor, like a token left downstairs.";
+  body.append(emitNote);
+
+  if (lg.emit && cfg.fogSystem === "both") {
+    const w = document.createElement("p");
+    w.className = "note warnText";
+    w.textContent = "Walls are being made for both fog extensions, so each "
+      + "lamp carries both formats and whichever one is running will light "
+      + "from it. Running both at once means two sets of fog.";
+    body.append(w);
+  }
+
+  const glowRow = document.createElement("div");
+  glowRow.className = "row";
+  glowRow.append(check("Flickering glow", lg.glow,
+    (v) => saveConfig((c) => { c.lighting.glow = v; })));
+  body.append(glowRow);
+
+  if (lg.glow) {
+    const pct = (v) => `${Math.round(v * 100)}%`;
+    body.append(
+      slider("Brightness", lg.brightness, { min: 0, max: 2, step: 0.1, fmt: pct },
+        (v) => saveConfig((c) => { c.lighting.brightness = v; })),
+      slider("Size", lg.radius, { min: 0.25, max: 2.5, step: 0.25, fmt: pct },
+        (v) => saveConfig((c) => { c.lighting.radius = v; })),
+      slider("Flicker", lg.flicker, { min: 0, max: 1, step: 0.05, fmt: pct },
+        (v) => saveConfig((c) => { c.lighting.flicker = v; })),
+      slider("Flicker speed", lg.speed, { min: 0.25, max: 3, step: 0.25, fmt: pct },
+        (v) => saveConfig((c) => { c.lighting.speed = v; })),
+    );
+
+    const shRow = document.createElement("div");
+    shRow.className = "row";
+    shRow.append(check("Walls cast shadows in the glow", lg.shadows,
+      (v) => saveConfig((c) => { c.lighting.shadows = v; })));
+    body.append(shRow);
+
+    /* The colour the file gave each lamp is normally the right one --
+     * Dungeon Alchemist writes a warm candle white, and a dungeon full of
+     * lamps that disagree slightly looks better than one that does not.
+     * The override is for a scene that wants a mood. */
+    const cRow = document.createElement("div");
+    cRow.className = "row";
+    const cLab = document.createElement("label");
+    cLab.className = "grow";
+    cLab.textContent = lg.tint ? "Every lamp this colour"
+                               : "Each lamp keeps its own colour";
+    const cIn = document.createElement("input");
+    cIn.type = "color";
+    cIn.value = lg.tint || "#ffebbf";
+    cIn.addEventListener("change", () =>
+      saveConfig((c) => { c.lighting.tint = cIn.value; }));
+    const cOff = document.createElement("button");
+    cOff.textContent = lg.tint ? "Clear" : "From file";
+    cOff.disabled = !lg.tint;
+    cOff.addEventListener("click", () =>
+      saveConfig((c) => { c.lighting.tint = null; }));
+    cRow.append(cLab, cIn, cOff);
+    body.append(cRow);
+
+    /* What the file actually said, so the sliders can be read as
+     * multipliers of something real rather than abstract percentages. */
+    const spread = (key) => [...new Set(lamps.map((l) => l[key]))]
+      .sort((a, b) => a - b);
+    const dpi = (lastPlacement && lastPlacement.dpi) || 150;
+    const sizes = spread("range").map((r) =>
+      `${(lightRadius(r, dpi, lg.radius) / dpi).toFixed(1)}`);
+    const bright = spread("intensity").map((i) =>
+      `${Math.round(lightBrightness(i, lg.brightness) * 100)}%`);
+    const from = document.createElement("p");
+    from.className = "note";
+    from.textContent = `From the file: ${sizes.join(" and ")} cells across, `
+      + `at ${bright.join(" and ")} brightness. `
+      + `The sliders scale what it said.`;
+    body.append(from);
+
+    const st = document.createElement("p");
+    st.className = glowState && glowState.ok === false ? "note warnText" : "note";
+    st.textContent = !glowState
+      ? "Waiting for the background page to report in."
+      : glowState.ok
+        ? `Drawing ${glowState.count} glow${glowState.count === 1 ? "" : "s"}.`
+        : `The glow could not be drawn: ${glowState.error}`;
+    body.append(st);
+  }
+
+  const sel = document.createElement("div");
+  sel.className = "row";
+  const btn = document.createElement("button");
+  btn.className = "grow";
+  btn.textContent = "Select this floor's lamps";
+  btn.title = "The markers are invisible, so there is nothing on the map to "
+    + "click. This selects them so they can be moved or deleted.";
+  btn.addEventListener("click", () => void selectLamps());
+  sel.append(btn);
+  body.append(sel);
+}
+
+/* The markers carry no fill and no stroke, so there is nothing on the
+ * map to click even now that they are unlocked -- the icon the GM sees is
+ * drawn by the fog extension, over an item it does not own. This is the
+ * way in. */
+async function selectLamps() {
+  const slot = activeFloorSlot(cfg.layers);
+  const ids = allItems.filter((it) => {
+    const st = it.metadata && it.metadata[WALL_KEY];
+    return st && st.kind === "light" && st.layer === slot;
+  }).map((it) => it.id);
+  if (!ids.length) {
+    setStatus("This floor has no lamps in the scene.", "warn");
+    return;
+  }
+  try {
+    await OBR.player.select(ids);
+    setStatus(`Selected ${ids.length} lamp(s).`);
+  } catch (e) {
+    setStatus(`Could not select the lamps: ${describeError(e)}`, "bad");
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Smoke & Spectre's elevation layers                                  */
 /* ------------------------------------------------------------------ */
 /* The map's extent in scene units, which is what an elevation region has
@@ -1600,6 +1890,17 @@ async function runImport() {
   if (!importPlan || !importPlan.target) return;
   const { target, floors } = importPlan;
   setStatus(`Importing ${floors.length} floor(s)...`);
+  /* Held for the whole import, not just the part that builds.
+   *
+   * Every item write in here comes back as a change event, and the
+   * event-driven rebuild would pick each one up and start its own pass.
+   * That is how a failure came to be reported twice and then overwritten:
+   * deleting the previous import's walls was enough to kick off a
+   * rebuild, which hit the host error first, wrote it to the status line,
+   * and then had it replaced a moment later by "Imported 3 floor(s)".
+   * The import does the rebuild itself, and awaits it, so the result is
+   * part of the import. */
+  applyingWalls = true;
   try {
     /* Guarded before anything is built, because every wall coordinate is
      * multiplied by this. Spelled out rather than interpolated: printing
@@ -1628,40 +1929,30 @@ async function runImport() {
         OBR.scene.items.deleteItems(existing.map((it) => it.id)));
     }
 
-    const toAdd = [];
     const geometryBySlot = new Map();
-    const stroke = Math.max(2, target.dpi / 30);
-    const wantSmoke = cfg.fogSystem === "smoke" || cfg.fogSystem === "both";
-    const wantFog = cfg.fogSystem === "fog" || cfg.fogSystem === "both";
+    const lightsBySlot = new Map();
     floors.forEach((f, slot) => {
       const s = toScene(f.doc, {
         dpi: target.dpi, offset: target.offset,
         windowsFromOpen: cfg.windowsFromOpenPortals,
       });
-      const stamp = (kind, extra) =>
-        ({ [WALL_KEY]: { layer: slot, source: f.name, kind, ...extra } });
-      /* Everything is attached to the map, so the walls travel with it if
-       * the GM nudges or re-places the image. VISIBLE is disabled because
-       * which floor is showing is this extension's decision (6.3), not
-       * the map's. */
-      const attach = (b) => (target.id
-        ? b.attachedTo(target.id).disableAttachmentBehavior(["VISIBLE"]) : b);
 
-      /* Smoke & Spectre: an invisible, locked CURVE on the POINTER
-       * layer. tension 0 keeps the segments straight -- a smoothed
-       * vision line would not follow the wall it came from. */
-      /* Deliberately NOT attached to the map, unlike everything else
-       * this import makes. Smoke's own vision lines are free-standing --
-       * one its window tool created carries no attachedTo at all -- and
-       * ours being children of the map image is the one structural
-       * difference left between them, which is the likeliest reason its
-       * window tool would not bite on them. Travelling with the map is
-       * worth less than Smoke's own tools working on what we create. */
-      /* Walls are RECORDED, not created, for every floor but the one
-       * that will be shown. Owlbear shows hidden items to the GM at
-       * reduced opacity, so a floor whose walls merely existed stayed on
-       * screen; they are rebuilt from this geometry when the floor comes
-       * back. See planWallPresence. */
+      /* NOTHING IS BUILT HERE. Every occluder and every lamp is
+       * RECORDED into the save format, and the per-floor pass
+       * (planWallPresence, applied by syncWallActivation) builds exactly
+       * the floor being shown, in whichever formats the fog setting asks
+       * for.
+       *
+       * It started as a workaround and turned out to be the design.
+       * Owlbear shows hidden items to the GM at reduced opacity, so a
+       * floor whose walls merely EXISTED stayed on screen -- faintly, and
+       * in the wrong colour, because Smoke only draws the lines it knows
+       * about. Deleting and rebuilding was the only thing that worked,
+       * and once that existed, an import that also created items was just
+       * a second code path making the same things slightly differently.
+       *
+       * So this loop writes no items at all. What it produces is
+       * geometry and a list of lamps. */
       const geometry = [];
       const record = (points, kind, blocking) => {
         const flat = [];
@@ -1669,136 +1960,52 @@ async function runImport() {
         geometry.push({ kind, blocks: blocking, p: flat });
       };
 
-      /* Dynamic Fog: a path on the fog layer is a wall, full stop. */
-      const fogWall = (points, kind) =>
-        attach(buildPath()
-          .commands([
-            [Command.MOVE, points[0].x, points[0].y],
-            ...points.slice(1).map((p) => [Command.LINE, p.x, p.y]),
-          ])
-          .fillOpacity(0)
-          .strokeColor(WALL_COLOUR)
-          .strokeOpacity(1)
-          .strokeWidth(stroke)
-          .layer("FOG")
-          .name(`${f.label} ${kind}`)
-          .metadata(stamp(kind)))
-          .build();
-
       // Both kinds of occluder become walls: line_of_sight is the
       // building, objects_line_of_sight is furniture that blocks sight.
       // The stamp records which is which rather than merging them, since
       // they differ for the parallax silhouette later.
-      const addWalls = (lines, kind) => {
-        for (const points of lines) {
-          if (wantSmoke) record(points, kind, true);
-          if (wantFog) toAdd.push(fogWall(points, kind));
-        }
-      };
-      addWalls(s.walls, "wall");
-      addWalls(s.objectWalls, "object");
+      for (const kind of ["wall", "object"]) {
+        const lines = kind === "wall" ? s.walls : s.objectWalls;
+        for (const points of lines) record(points, kind, true);
+      }
 
-      /* Doors. Dungeon Alchemist leaves a GAP in the walls where a door
-       * is and describes it separately, so without these every doorway
-       * imports permanently open. The door's own span carries the
-       * open/closed state for Dynamic Fog to act on. */
+      /* A Smoke window BLOCKS -- read off one its own tool made, which
+       * carries blocking: true alongside isWindow. It is a window, not a
+       * hole in the wall, and Smoke decides for itself what sight does
+       * with one. A door arrives in the state it was exported in. */
       for (const d of s.doors) {
-        const [a, b] = d.points;
-        /* Smoke decides passage with `blocking`, so a door arrives in
-         * the state it was exported in. A WINDOW is imported as a vision
-         * line that does not block -- you can see through a window --
-         * and crucially without the door flag, so Smoke does not put a
-         * door marker on every window. It is stamped as a window so it
-         * can be turned into a real Smoke window object once that format
-         * is known; Smoke publishes none. */
-        /* A Smoke window BLOCKS -- read off one its own tool made,
-         * which carries blocking: true alongside isWindow. It is a
-         * window, not a hole in the wall, and Smoke decides for itself
-         * what sight does with one. A door arrives in the state it was
-         * exported in. */
-        if (wantSmoke) {
-          record(d.points, d.kind, d.kind === "window" ? true : d.blocking);
-        }
-        if (wantFog) {
-          toAdd.push(attach(buildLine()
-            .startPosition(a)
-            .endPosition(b)
-            .strokeColor(DOOR_COLOUR)
-            .strokeOpacity(1)
-            .strokeWidth(stroke)
-            .layer("FOG")
-            .name(`${f.label} ${d.kind}${d.closed ? "" : " (open)"}`)
-            .metadata({
-              ...stamp(d.kind),
-              [FOG_DOORS_KEY]: [{
-                open: !d.closed,
-                start: { index: 0, distance: 0 },
-                end: { index: 0, distance: Math.hypot(b.x - a.x, b.y - a.y) },
-              }],
-            }))
-            .build());
-        }
+        record(d.points, d.kind, d.kind === "window" ? true : d.blocking);
       }
 
       geometryBySlot.set(slot, geometry);
 
-      if (importLights) {
-        const size = Math.max(16, target.dpi * 0.4);
-        for (const l of s.lights) {
-          toAdd.push(attach(buildShape()
-            .shapeType("CIRCLE")
-            .width(size).height(size)
-            .fillOpacity(0).strokeOpacity(0).strokeWidth(0)
-            .position(l.position)
-            .layer("PROP")
-            .locked(true)
-            .name(`${f.label} light`)
-            .metadata({
-              ...stamp("light"),
-              [FOG_LIGHT_KEY]: {
-                // `range` is in grid cells, like everything else in the
-                // file. Falloff and type are plain defaults for now --
-                // making them follow the layer's height is Phase 5, and
-                // wants tuning by eye on the real table.
-                attenuationRadius: l.rangeScene,
-                sourceRadius: 0,
-                falloff: 0.5,
-                innerAngle: 360,
-                outerAngle: 360,
-                lightType: "SECONDARY",
-              },
-            }))
-            .build());
-        }
-      }
+      /* Lamps are RECORDED like the walls, and for the same reason plus
+       * one more: a lamp is a vision source, so one belonging to a floor
+       * nobody is looking at lights that floor anyway. Only the floor
+       * that will be shown gets its lamps built; planWallPresence
+       * rebuilds the rest from this list when the GM switches to them. */
+      const lights = s.lights.map((l) => ({
+        x: l.position.x, y: l.position.y,
+        range: l.range, intensity: l.intensity, color: l.color,
+      }));
+      /* Recorded only. Nothing is built here, for either the lamps or
+       * the Smoke vision lines: saving the config triggers the per-floor
+       * pass, which builds exactly the shown floor's and is the one place
+       * that decides what exists. Building them here as well would mean
+       * two code paths creating lamps that could drift apart. */
+      if (importLights) lightsBySlot.set(slot, lights);
     });
-    /* A single non-finite coordinate makes the host reject the whole
-     * batch, and it rejects without saying which item or why. Catching it
-     * here names the cause instead -- it means the grid size or the map's
-     * bounds came back unusable, not that the file was bad. */
-    const coords = (it) => [
-      ...(it.commands || []).map((c) => [c[1], c[2]]).flat(),
-      ...(it.startPosition ? [it.startPosition.x, it.startPosition.y] : []),
-      ...(it.endPosition ? [it.endPosition.x, it.endPosition.y] : []),
-      it.position && it.position.x, it.position && it.position.y,
-    ].filter((v) => v !== undefined && v !== null);
-    const broken = toAdd.find((it) => coords(it).some((v) => !Number.isFinite(v)));
-    if (broken) {
-      throw new Error(`"${broken.name}" came out at a non-numeric position `
-        + `(grid size ${target.dpi}, map corner `
-        + `${target.offset.x}, ${target.offset.y}) - the map's size or the `
-        + `scene's grid could not be measured`);
-    }
-
-    if (toAdd.length) {
-      await step(`adding ${toAdd.length} wall(s)`, () =>
-        OBR.scene.items.addItems(toAdd));
-    }
-
-    const byLayer = new Map();
-    for (const it of toAdd) byLayer.set(it.metadata[WALL_KEY].layer,
-      [...(byLayer.get(it.metadata[WALL_KEY].layer) || []), it.id]);
-
+    /* Saving the config IS the import, now that nothing is built here:
+     * the write lands in scene metadata, every client's panel adopts it,
+     * and the per-floor pass creates the shown floor's walls and lamps
+     * from it. One code path, and it is the same one a floor switch
+     * takes.
+     *
+     * The guard is taken across BOTH steps so that the metadata echo --
+     * our own write coming back as a change event -- cannot start a
+     * second rebuild racing the one awaited here. Whichever won used to
+     * decide whether a failure was reported or silently replaced by
+     * "Imported 3 floor(s)". */
     await step("saving the layer settings", () => saveConfig((c) => {
       floors.forEach((f, slot) => {
         c.layers[slot] = {
@@ -1811,19 +2018,21 @@ async function runImport() {
           hidesBelow: f.heightCells > 0,
           enabled: true,
           geometry: geometryBySlot.get(slot) || [],
+          lights: lightsBySlot.get(slot) || [],
         };
       });
     }));
+    await step("building the floor being shown", () => rebuildFloor());
     const geo = [...geometryBySlot.values()].flat();
     const geoCount = (k) => geo.filter((g) => g.kind === k).length;
-    const lights = toAdd.filter((i) => i.metadata[WALL_KEY].kind === "light").length;
+    const lights = [...lightsBySlot.values()].flat().length;
     setStatus(`Imported ${floors.length} floor(s): `
       + `${geoCount("wall") + geoCount("object")} wall(s), `
       + `${geoCount("door")} door(s)`
       + `${geoCount("window") ? `, ${geoCount("window")} window(s)` : ""}`
       + `${importLights ? `, ${lights} light(s)` : ""}. `
-      + `Only the floor on top has its walls in the scene; the rest are `
-      + `rebuilt when you switch to them.`);
+      + `Only the floor on top has its walls and lamps in the scene; the `
+      + `rest are rebuilt when you switch to them.`);
     // Keep the parsed floors: their artwork is the only copy there is,
     // and extracting it is the next step.
     importedFloors = floors;
@@ -1835,6 +2044,8 @@ async function runImport() {
     console.error("Height Layers: import failed", e);
     setStatus(`Import failed - ${describeError(e)}`, "bad");
     recordError(e && e.cause !== undefined ? e.cause : e);
+  } finally {
+    applyingWalls = false;
   }
 }
 
@@ -2420,7 +2631,6 @@ function renderErrorDetail() {
  * expects are mirrored from a working importer rather than guessed.
  */
 const FOG_DOORS_KEY = "rodeo.owlbear.dynamic-fog/doors";
-const FOG_LIGHT_KEY = "rodeo.owlbear.dynamic-fog/light";
 const WALL_COLOUR = "#222222";
 const DOOR_COLOUR = "#ff6b3d";
 
@@ -2445,6 +2655,155 @@ const SMOKE_KEYS = {
   isDoor: `${SMOKE}/isDoor`,
   isWindow: `${SMOKE}/isWindow`,
 };
+
+/* How many feet of game world one grid cell is, which is the unit Smoke
+ * states a vision range in. Universal VTT gives a lamp's reach in cells,
+ * so the two have to be reconciled or a four-cell lamp becomes a
+ * four-FOOT lamp and lights nothing. 5 is the D&D default and what
+ * Owlbear ships with; the scene is asked first. */
+let gridFeetPerCell = 5;
+
+/* One lamp.
+ *
+ * Built in one place because it is created from two: an import makes
+ * them, and the per-floor rebuild makes them again every time the GM
+ * switches to a floor. Those two drifting apart would mean a lamp that
+ * behaved differently after a floor switch than when it arrived.
+ *
+ * NOT locked. They were, and the consequence was a light the GM could
+ * see the fog extension's icon for and could not click -- so its
+ * brightness could not be adjusted and it could not be moved somewhere
+ * better. Hit testing is all a locked item gives up, and that is the
+ * whole interaction.
+ *
+ * What a lamp IS lives here; what it DOES is decided every pass by
+ * planLampEmission, so that switching emission on takes effect at once
+ * rather than at the next floor change.
+ */
+function lampMarker(light, slot, label, dpi) {
+  const size = Math.max(16, dpi * 0.4);
+  const md = {
+    ...stampFor(slot, label, "light"),
+    /* The lamp's own reach, brightness and colour, kept on the item so
+     * that a lamp dragged somewhere better keeps them, and so the glow
+     * can be drawn from what is in the scene rather than from a list
+     * that may have moved on. */
+    [LIGHT_KEY]: {
+      range: light.range,
+      intensity: light.intensity,
+      color: light.color || null,
+    },
+  };
+  /* Its floor's height, so the per-floor vision switch treats it exactly
+   * like a token standing on that floor. */
+  const h = cfg.layers[slot] && cfg.layers[slot].heightCells;
+  if (h) md[HEIGHT_KEY] = h;
+
+  return buildShape()
+    .shapeType("CIRCLE")
+    .width(size).height(size)
+    .fillOpacity(0).strokeOpacity(0).strokeWidth(0)
+    .position({ x: light.x, y: light.y })
+    .layer("PROP")
+    .name(`${label} light`)
+    .metadata(md)
+    .build();
+}
+
+const stampFor = (slot, source, kind, extra) =>
+  ({ [WALL_KEY]: { layer: slot, source, kind, ...extra } });
+
+/* Dynamic Fog's two shapes, built from the same stored geometry the Smoke
+ * vision lines are.
+ *
+ * These used to be created by the import, for every floor at once, which
+ * left a latent bug once the per-floor pass took over: it deletes
+ * anything this extension stamped that belongs to another floor, so a
+ * Dynamic Fog user's walls were deleted on the first floor switch and
+ * rebuilt as Smoke curves, which Dynamic Fog cannot read. Building both
+ * formats from one place, for the floor being shown, is what makes the
+ * floors work for either extension. */
+const fogWallItem = (points, kind, slot, label, stroke) =>
+  buildPath()
+    .commands([
+      [Command.MOVE, points[0].x, points[0].y],
+      ...points.slice(1).map((p) => [Command.LINE, p.x, p.y]),
+    ])
+    .fillOpacity(0)
+    .strokeColor(WALL_COLOUR)
+    .strokeOpacity(1)
+    .strokeWidth(stroke)
+    .layer("FOG")
+    .name(`${label} ${kind}`)
+    .metadata(stampFor(slot, label, kind))
+    .build();
+
+const fogDoorItem = (points, kind, blocking, slot, label, stroke) => {
+  const a = points[0];
+  const b = points[points.length - 1];
+  return buildLine()
+    .startPosition(a)
+    .endPosition(b)
+    .strokeColor(DOOR_COLOUR)
+    .strokeOpacity(1)
+    .strokeWidth(stroke)
+    .layer("FOG")
+    .name(`${label} ${kind}${blocking ? "" : " (open)"}`)
+    .metadata({
+      ...stampFor(slot, label, kind),
+      [FOG_DOORS_KEY]: [{
+        // A portal imported open is a door standing open, which is the
+        // same thing as one Dynamic Fog has been told to open.
+        open: !blocking,
+        start: { index: 0, distance: 0 },
+        end: { index: 0, distance: Math.hypot(b.x - a.x, b.y - a.y) },
+      }],
+    })
+    .build();
+};
+
+/* A single non-finite coordinate makes the host reject the whole batch,
+ * and it rejects without saying which item or why. Naming the cause here
+ * says what it actually means: the grid size or the map's bounds came
+ * back unusable, not that the file was bad. */
+function findBrokenCoordinate(items) {
+  const coords = (it) => [
+    ...(it.commands || []).map((c) => [c[1], c[2]]).flat(),
+    ...(it.points || []).map((p) => [p.x, p.y]).flat(),
+    ...(it.startPosition ? [it.startPosition.x, it.startPosition.y] : []),
+    ...(it.endPosition ? [it.endPosition.x, it.endPosition.y] : []),
+    it.position && it.position.x, it.position && it.position.y,
+  ].filter((v) => v !== undefined && v !== null);
+  return items.find((it) => coords(it).some((v) => !Number.isFinite(v))) || null;
+}
+
+/* The grid size in scene units. The import's own measurement is
+ * preferred when there is one, because it knows the map's size in cells
+ * exactly; the scene's is the fallback and the only source after a
+ * reload. */
+async function gridDpi() {
+  if (lastPlacement && lastPlacement.dpi > 0) return lastPlacement.dpi;
+  try {
+    return await OBR.scene.grid.getDpi();
+  } catch {
+    return 150;
+  }
+}
+
+/* How many feet one cell is, for Smoke's vision range. Read once per
+ * scene rather than per lamp: it cannot change without a grid change,
+ * which re-reads it. */
+async function readGridScale() {
+  try {
+    const scale = await OBR.scene.grid.getScale();
+    const n = scale && scale.parsed && scale.parsed.multiplier;
+    if (Number.isFinite(n) && n > 0) gridFeetPerCell = n;
+  } catch {
+    // Leave the default. A wrong cell-to-feet ratio makes every lamp the
+    // wrong size, which is visible and adjustable; a thrown error here
+    // would take the whole import down with it.
+  }
+}
 
 const MENU_ID = "com.candlewickstudio.heightlayers/set-height";
 const asset = (f) => new URL(f, window.location.href).href;
@@ -2492,6 +2851,7 @@ async function onSceneReady(ready) {
     return;
   }
   try {
+    await readGridScale();
     adoptMetadata(await OBR.scene.getMetadata());
     // Two tabs, or two machines, editing the same scene: this is what
     // makes the second one notice. It is also what makes this panel
@@ -2548,6 +2908,18 @@ OBR.onReady(async () => {
   });
 
   watchSyncView();
+  /* The background page is the only thing that can answer "are the lamps
+   * actually glowing". It builds the EFFECT items, this panel does not,
+   * and a shader Skia refuses to compile draws nothing and says nothing.
+   * LOCAL, because each client draws its own. */
+  OBR.broadcast.onMessage(GLOW_CHANNEL, (ev) => {
+    glowState = ev && ev.data ? ev.data : null;
+    renderLighting();
+  });
+  try {
+    await OBR.broadcast.sendMessage(`${GLOW_CHANNEL}/ask`, {},
+                                    { destination: "LOCAL" });
+  } catch { /* the background page may still be starting up */ }
   OBR.scene.onReadyChange(onSceneReady);
   await onSceneReady(await OBR.scene.isReady());
   await installContextMenu();

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Height Layers background</title>
+</head>
+<body>
+<!--
+  Never seen. Owlbear loads this page once per client for the whole
+  session and gives it no surface; it exists only so background.js has
+  somewhere to run.
+
+  That lifetime is the point. The lamp glow is an EFFECT item, and an
+  effect lives in OBR.scene.local -- per-client and ephemeral, never in
+  the scene file -- so each client has to build its own. Doing that from
+  the panel would mean the lamps went out whenever the GM collapsed it.
+
+  Loaded plainly, with no cache-busting stamp, for the same reason
+  index.html is: this file is fetched through the manifest's
+  background_url, which carries no query string, so the browser caches it
+  and a stamp written inside it is a stale stamp pointing at a stale
+  script. The modules background.js imports ARE stamped, which is where
+  the staleness actually mattered.
+-->
+<script type="module" src="background.js"></script>
+</body>
+</html>

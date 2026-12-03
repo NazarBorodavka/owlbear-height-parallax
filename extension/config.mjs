@@ -45,6 +45,14 @@ export const WALL_KEY = `${NAMESPACE}/importedWall`;
 /* Stamped on fog regions this extension generates, so they can be
  * replaced or cleared without touching fog the GM drew by hand. */
 export const FOG_KEY = `${NAMESPACE}/generatedFog`;
+/* A lamp's own brightness, reach and colour, as the map file gave them.
+ *
+ * Kept on the marker rather than only in the config so that a GM who
+ * drags a lamp somewhere better keeps its settings, and so the glow can
+ * be drawn from the item that is actually in the scene instead of from a
+ * list that may have moved on. Value:
+ * { range: <cells>, intensity: <as the file gave it>, color: <hex|null> }. */
+export const LIGHT_KEY = `${NAMESPACE}/light`;
 
 /* Read-only, and only ever read: the sibling token tracker's own keys.
  * HANDOFF 4.2 allows reading them and forbids writing them. They are
@@ -138,6 +146,13 @@ export function defaultLayer(i) {
      * so this is as close to "the fog looks like earth" as its own fog
      * can get. Null means leave the scene's fog colour alone. */
     fogColor: null,
+    /* This floor's lamps, so they can be deleted with the floor and
+     * rebuilt when it comes back -- the same treatment its walls get,
+     * and for the same reason. A lamp left behind lights a floor nobody
+     * is looking at, and under Dynamic Fog it lit it through the walls
+     * as well. [{ x, y, range, intensity, color }], in scene units
+     * except `range`, which is in cells as the file gives it. */
+    lights: [],
     /* The name an import gave this floor's artwork, so the image can be
      * found and bound again later without the GM having to remember
      * which picture was which floor. Null for a layer that did not come
@@ -165,6 +180,41 @@ export function defaultConfig() {
      * whenever the floor changes. The scene's own `filled` setting is
      * never touched. */
     buildingFog: false,
+    /* The lamps.
+     *
+     * Two separate things, because they fail in different ways and the
+     * GM needs to be able to switch off either one:
+     *
+     *  `emit`  makes each lamp a vision source in whichever fog
+     *      extension is selected, so it lights the map for real and is
+     *      blocked by that extension's walls.
+     *  `glow`  draws the warm flickering pool of light, as an EFFECT
+     *      item with a shader. This one is ours end to end -- it casts
+     *      the floor's own wall segments as shadows, so it is occluded
+     *      correctly whatever the fog extension does with it.
+     *
+     * Both default off: an import should not change how the table looks
+     * until it is asked to.
+     */
+    lighting: {
+      emit: false,
+      glow: false,
+      /* Multipliers on what the map file said, so a whole scene can be
+       * taken up or down without re-importing. Dungeon Alchemist writes
+       * range in cells (2-4 is typical) and intensity on a scale of its
+       * own (3-6 is typical). */
+      brightness: 1,
+      radius: 1,
+      /* 0 is a steady lamp, 1 is a guttering candle. */
+      flicker: 0.45,
+      speed: 1,
+      /* null means every lamp keeps the colour the file gave it, which
+       * for Dungeon Alchemist is a warm candle white. */
+      tint: null,
+      /* Shadow-cast the shown floor's walls inside the glow. Off is
+       * cheaper and still looks like light, just light that leaks. */
+      shadows: true,
+    },
     projector: {
       // A projector client following this view through Sync View is the
       // arrangement this project actually uses.
@@ -230,11 +280,35 @@ function normaliseRect(r) {
   return { x, y, w, h };
 }
 
+/* Clamped rather than rejected: a slider that arrives out of range
+ * should land at the end of its travel, not reset the whole section. */
+function normaliseLighting(raw, d) {
+  const r = (raw && typeof raw === "object") ? raw : {};
+  const { emit, glow, brightness, radius, flicker, speed, tint, shadows,
+          ...rest } = r;
+  const span = (v, lo, hi, dflt) => {
+    const n = num(v);
+    if (n === null) return dflt;
+    return Math.min(hi, Math.max(lo, Number(n.toFixed(3))));
+  };
+  return {
+    ...rest,
+    emit: bool(emit, d.emit),
+    glow: bool(glow, d.glow),
+    brightness: span(brightness, 0, 3, d.brightness),
+    radius: span(radius, 0.1, 4, d.radius),
+    flicker: span(flicker, 0, 1, d.flicker),
+    speed: span(speed, 0.1, 5, d.speed),
+    tint: typeof tint === "string" && HEX.test(tint) ? tint : null,
+    shadows: bool(shadows, d.shadows),
+  };
+}
+
 function normaliseLayer(raw, i) {
   const d = defaultLayer(i);
   if (!raw || typeof raw !== "object") return d;
   const { enabled, heightCells, hidesBelow, geometry, label, artworkName,
-          fogColor, ...rest } = raw;
+          fogColor, lights, ...rest } = raw;
   return {
     ...rest,                                   // forward compatibility
     enabled: bool(enabled, d.enabled),
@@ -244,6 +318,15 @@ function normaliseLayer(raw, i) {
       ? geometry.filter((g) => g && typeof g.kind === "string"
           && Array.isArray(g.p) && g.p.length >= 4
           && g.p.every((n) => Number.isFinite(n)))
+      : [],
+    lights: Array.isArray(lights)
+      ? lights.filter((l) => l && Number.isFinite(l.x) && Number.isFinite(l.y))
+          .map((l) => ({
+            x: l.x, y: l.y,
+            range: num(l.range) > 0 ? l.range : 1,
+            intensity: num(l.intensity) > 0 ? l.intensity : 1,
+            color: typeof l.color === "string" && l.color ? l.color : null,
+          }))
       : [],
     label: typeof label === "string" && label.trim() ? label : d.label,
     fogColor: typeof fogColor === "string" && HEX.test(fogColor) ? fogColor : null,
@@ -255,7 +338,7 @@ export function normaliseConfig(raw) {
   const d = defaultConfig();
   if (!raw || typeof raw !== "object") return d;
   const { version, projector, layers, fogSystem, parallax,
-          windowsFromOpenPortals, buildingFog, ...rest } = raw;
+          windowsFromOpenPortals, buildingFog, lighting, ...rest } = raw;
   const p = (projector && typeof projector === "object") ? projector : {};
   const { source, useTrackerExtensionRect, manualRect, heightCm, cellMm,
           ...prest } = p;
@@ -286,6 +369,7 @@ export function normaliseConfig(raw) {
     parallax: bool(parallax, d.parallax),
     windowsFromOpenPortals: bool(windowsFromOpenPortals, d.windowsFromOpenPortals),
     buildingFog: bool(buildingFog, d.buildingFog),
+    lighting: normaliseLighting(lighting, d.lighting),
     projector: {
       ...prest,
       source: src,
@@ -401,7 +485,7 @@ export function itemHeight(item) {
  * entirely inside our own namespace. Used by the test suite as an
  * executable form of HANDOFF 4.2 rather than a promise in a comment. */
 export function keysWritten(cfg) {
-  return [CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, FOG_KEY];
+  return [CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, FOG_KEY, LIGHT_KEY];
 }
 
 /* Which layer slot an item is bound to, or null. */

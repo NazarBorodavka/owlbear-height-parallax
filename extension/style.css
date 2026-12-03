@@ -50,6 +50,16 @@ input[type=text], input[type=number] {
   border-radius: 4px; padding: 4px 6px; font: inherit; width: 100%;
 }
 input[type=number] { width: 74px; font-variant-numeric: tabular-nums; }
+/* The lighting sliders. Given a fixed width and the label the flexible
+ * one, so a row of them lines up and the readouts sit in a column
+ * instead of wandering with the length of each label. */
+input[type=range] { flex: 0 0 120px; accent-color: var(--accent); margin: 0; }
+input[type=color] {
+  flex: 0 0 34px; height: 24px; padding: 0; background: var(--raise);
+  border: 1px solid var(--line); border-radius: 4px; cursor: pointer;
+}
+/* The readout inside a slider's label. */
+.row label > span { color: var(--ink); font-variant-numeric: tabular-nums; }
 .step { display: flex; align-items: stretch; }
 .step button { width: 26px; }
 .step input { border-radius: 0; text-align: center; width: 58px; }

@@ -17,7 +17,7 @@ import {
   CONFIG_KEY, HEIGHT_KEY, TRACKER_RECT_KEY, normaliseConfig,
 } from "../../extension/config.mjs";
 import { HIDDEN_KEY } from "../../extension/visibility.mjs";
-import { WALL_KEY } from "../../extension/config.mjs";
+import { WALL_KEY, LIGHT_KEY } from "../../extension/config.mjs";
 
 const out = [];
 let failures = 0;
@@ -526,17 +526,26 @@ await waitFor("the import to finish",
 
 const imported = [...mock.store.items.values()].filter((i) => i.metadata[WALL_KEY]);
 const ofKind = (k) => imported.filter((i) => i.metadata[WALL_KEY].kind === k);
-/* A light per floor, but walls only for the floor being shown: the rest
- * are recorded in the save format and rebuilt when switched to. Owlbear
- * shows hidden items to the GM at reduced opacity, so a floor whose
- * walls merely existed stayed on screen. */
-check("only the shown floor's walls exist, plus every floor's lights",
-      imported.length === 7, `created ${imported.length} (expected 3 + 4)`);
-// The shown floor: 2 wall polylines, 1 furniture occluder, 1 door.
+/* Only the floor being shown exists in the scene -- its walls AND its
+ * lamps. The rest are recorded in the save format and rebuilt when
+ * switched to. For the walls that is because Owlbear shows hidden items
+ * to the GM at reduced opacity, so a floor whose walls merely existed
+ * stayed on screen. For the lamps it is worse than cosmetic: a lamp is a
+ * vision source, so one belonging to a floor nobody is looking at lights
+ * that floor anyway, and under Dynamic Fog -- which reads its own walls
+ * and not the ones written here -- it lit it through every wall. */
+check("only the shown floor's walls and lamps exist",
+      imported.length === 5, `created ${imported.length} (expected 4 + 1)`);
+// The shown floor: 2 wall polylines, 1 furniture occluder, 1 door, 1 lamp.
 check("the four kinds are kept distinguishable",
       ofKind("wall").length === 2 && ofKind("object").length === 1
-      && ofKind("door").length === 1 && ofKind("light").length === 3,
+      && ofKind("door").length === 1 && ofKind("light").length === 1,
       imported.map((w) => w.metadata[WALL_KEY].kind).join(","));
+check("and every floor's lamps are recorded, shown or not",
+      normaliseConfig(mock.store.metadata[CONFIG_KEY])
+        .layers.slice(0, 3).map((l) => l.lights.length).join(",") === "1,1,1",
+      JSON.stringify(normaliseConfig(mock.store.metadata[CONFIG_KEY])
+        .layers.map((l) => l.lights.length)));
 
 /* The host rejects WALL and LIGHT items outright, whatever the SDK's
  * builders suggest, so vision is whatever a fog extension reads. The
@@ -589,9 +598,23 @@ check("and no other floor has a door in the scene at all",
 check("a closed door is imported meaning to block",
       ofKind("door").every((d) => d.metadata[WALL_KEY].blocks === true),
       ofKind("door").map((d) => d.metadata[WALL_KEY].blocks).join(","));
-check("lights are invisible circles carrying their radius",
+/* A lamp is an invisible circle that carries what the file said about
+ * it. NOT locked: they were, and the consequence was a light the GM
+ * could see the fog extension's icon for and could not click, so its
+ * brightness could not be changed and it could not be moved. */
+check("a lamp keeps the reach, brightness and colour the file gave it",
       ofKind("light").every((l) => l.type === "SHAPE" && l.fillOpacity === 0
-        && l.metadata["rodeo.owlbear.dynamic-fog/light"].attenuationRadius > 0),
+        && l.locked !== true
+        && l.metadata[LIGHT_KEY].range > 0
+        && l.metadata[LIGHT_KEY].intensity > 0
+        && typeof l.metadata[LIGHT_KEY].color === "string"),
+      JSON.stringify(ofKind("light")[0] && ofKind("light")[0].metadata));
+/* Emission is a switch, and off by default: an import must not change
+ * what players can see until it is asked to. */
+check("and emits nothing until it is switched on",
+      ofKind("light").every((l) =>
+        !("rodeo.owlbear.dynamic-fog/light" in l.metadata)
+        && !(`${SMOKE}/hasVision` in l.metadata)),
       JSON.stringify(ofKind("light")[0] && ofKind("light")[0].metadata));
 /* The other fog extension is a config switch, not a rewrite. */
 await saveCfg((c) => { c.fogSystem = "fog"; });
@@ -608,8 +631,8 @@ check("Smoke's vision lines are free-standing, as its own are",
       imported.filter((i) => i.type === "CURVE")
         .every((i) => i.attachedTo === undefined),
       imported.filter((i) => i.type === "CURVE").map((i) => i.attachedTo).join(","));
-check("and the lights still travel with the map",
-      ofKind("light").every((i) => i.attachedTo === "item-map2"),
+check("and so are the lamps, which are rebuilt from the same save format",
+      ofKind("light").every((i) => i.attachedTo === undefined),
       ofKind("light").map((i) => i.attachedTo).join(","));
 
 /* The alignment arithmetic, end to end: source cell (7,2), map_origin
@@ -693,19 +716,24 @@ for (const [reason, expect] of [
   // Armed immediately before the click: anything else touching the scene
   // in between would otherwise swallow the one-shot rejection.
   setStatusForTest();
-  // The import's own write is the one carrying the lights; the wall
-  // rebuild carries curves.
-  mock.failNextAddItems(reason, (items) => items.some((i) => i.type === "SHAPE"));
+  /* Any addItems the import causes will do. There used to be a filter
+   * here picking out the batch carrying the lights, from when the import
+   * created them itself; it now records them and the per-floor pass
+   * builds them, so the two writes are no longer told apart by their item
+   * types -- and the point was never which write failed. */
+  mock.failNextAddItems(reason);
   b3.click();
-  /* Either the import's own write or the wall rebuild may be the one the
-   * host rejects -- both are the same reporting path, and which gets
-   * there first is not the point. */
+  /* The import itself now writes no items at all -- it records geometry
+   * and lamps into the save format, and the per-floor pass builds the
+   * shown floor's from it -- so the write the host gets to reject is that
+   * pass's, and its message is the one that has to be legible. */
   await waitFor("the failure to be reported",
     () => /Import failed/.test($("#status").textContent));
   const msg = $("#status").textContent;
   check(`a rejection of ${JSON.stringify(reason && reason.message || reason)} is explained`,
         expect.test(msg) && !/undefined/.test(msg), msg);
-  check("and it names the step that failed", /adding \d+ wall/.test(msg), msg);
+  check("and it names the step that failed",
+        /adding \d+ wall\(s\) and lamp\(s\)/.test(msg), msg);
   const detail = document.getElementById("errorDetail");
   check("and the raw value is shown in the panel, not only the console",
         !!detail && detail.textContent.includes("type:"),
@@ -1037,6 +1065,106 @@ check("it groups by namespace, so a neighbour's data is legible at a glance",
       JSON.parse(scan)["com.battle-system.smoke"] !== undefined);
 check("and it reports where each key lives",
       scan.includes("on CURVE"), scan.slice(0, 200));
+
+/* --- the lamps ----------------------------------------------------- */
+/* The whole point of the section, in the GM's words: the lamps worked but
+ * "they ignore the walls and layer hierarchy since they are working
+ * through fog rather than smoke and spectre". Driven through the real UI
+ * rather than by writing config, because "the switch does nothing until
+ * you change floors" was exactly the bug. */
+await saveCfg((c) => {
+  c.fogSystem = "smoke";
+  c.lighting.emit = false;
+  c.lighting.glow = false;
+});
+await tick();
+document.querySelector("#lightBody") && (() => {
+  const d = [...document.querySelectorAll("details")]
+    .find((x) => /Lighting/.test(x.querySelector("summary").textContent));
+  if (d) d.open = true;
+})();
+await tick();
+
+const lampsInScene = () => [...mock.store.items.values()].filter((i) =>
+  i.metadata && i.metadata[WALL_KEY] && i.metadata[WALL_KEY].kind === "light");
+check("the shown floor's lamps are in the scene",
+      lampsInScene().length === 1,
+      `${lampsInScene().length} lamp(s)`);
+
+/* Re-queried on every use, never held. renderLighting replaces the whole
+ * section body, so a reference taken before a re-render is a detached
+ * node: clicking it does nothing the panel can see. */
+const lightCheck = (re) => [...document.querySelectorAll("#lightBody .chk")]
+  .find((l) => re.test(l.textContent));
+const emitSwitch = () => {
+  const l = lightCheck(/light the map/i);
+  return l && l.querySelector("input");
+};
+await waitFor("the emission switch", emitSwitch);
+check("and they emit nothing until the switch is thrown",
+      lampsInScene().every((l) =>
+        !(SMOKE + "/hasVision" in l.metadata)
+        && !("rodeo.owlbear.dynamic-fog/light" in l.metadata)));
+
+emitSwitch().click();
+await waitFor("the lamps to start emitting",
+  () => lampsInScene().some((l) => l.metadata[`${SMOKE}/hasVision`] === true));
+const emitting = lampsInScene()[0];
+check("throwing it makes them Smoke vision sources, in Smoke's own shape",
+      emitting.metadata[`${SMOKE}/hasVision`] === true
+      && typeof emitting.metadata[`${SMOKE}/visionRange`] === "string"
+      && emitting.metadata[`${SMOKE}/visionOutAngle`] === "360",
+      JSON.stringify(emitting.metadata));
+check("and NOT in the format that ignored the walls",
+      !("rodeo.owlbear.dynamic-fog/light" in emitting.metadata),
+      JSON.stringify(Object.keys(emitting.metadata)));
+
+/* Switching floors has to take the lamps with it. A lamp left behind
+ * lights a floor nobody is looking at -- and through its walls, since the
+ * fog extension reading it knows nothing about floors. */
+await saveCfg((c) => { c.layers[2].enabled = false; });
+await waitFor("the lamp to follow its floor",
+  () => lampsInScene().length === 1
+        && lampsInScene()[0].metadata[WALL_KEY].layer === 1);
+check("switching floors swaps which floor's lamps exist",
+      lampsInScene()[0].metadata[WALL_KEY].layer === 1,
+      JSON.stringify(lampsInScene().map((l) => l.metadata[WALL_KEY].layer)));
+check("and the one now showing is the one emitting",
+      lampsInScene()[0].metadata[`${SMOKE}/hasVision`] === true,
+      JSON.stringify(lampsInScene()[0].metadata));
+
+await saveCfg((c) => { c.layers[2].enabled = true; });
+await tick();
+
+/* Turning emission off again has to strip the keys back out, or a lamp
+ * keeps lighting the map after being told to stop. */
+emitSwitch().click();
+await waitFor("the lamps to stop emitting",
+  () => lampsInScene().every((l) => !(`${SMOKE}/hasVision` in l.metadata)));
+check("switching it off strips the vision keys back out",
+      lampsInScene().every((l) =>
+        !Object.keys(l.metadata).some((k) => k.startsWith(`${SMOKE}/vision`))),
+      JSON.stringify(lampsInScene().map((l) => Object.keys(l.metadata))));
+
+/* The glow is a shader, so nothing about it can be seen from here -- the
+ * EFFECT items live in scene.local on each client and are built by the
+ * background page, which this harness does not run. What IS worth
+ * checking is that the controls exist and write what they claim to. */
+lightCheck(/Flickering glow/).querySelector("input").click();
+await waitFor("the glow settings to appear",
+  () => document.querySelectorAll('#lightBody input[type=range]').length >= 4);
+check("the glow has brightness, size, flicker and speed",
+      document.querySelectorAll("#lightBody input[type=range]").length === 4);
+const ranges = [...document.querySelectorAll("#lightBody input[type=range]")];
+ranges[0].value = "1.5";
+ranges[0].dispatchEvent(new Event("input"));
+await waitFor("the brightness to be saved",
+  () => normaliseConfig(mock.store.metadata[CONFIG_KEY]).lighting.brightness === 1.5);
+check("and dragging one saves it, so it can be tuned while watching the table",
+      normaliseConfig(mock.store.metadata[CONFIG_KEY]).lighting.brightness === 1.5);
+check("the lamps are selectable, since there is nothing on the map to click",
+      [...document.querySelectorAll("#lightBody button")]
+        .some((b) => /Select this floor's lamps/.test(b.textContent)));
 
 document.title = failures === 0 ? "SMOKE_PASS" : `SMOKE_FAIL_${failures}`;
 flush();

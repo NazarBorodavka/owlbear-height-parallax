@@ -9,12 +9,14 @@
  * turns "we promise we never write item.position" into something a
  * machine checks.
  */
-const listeners = { meta: [], player: [], ready: [], items: [], party: [] };
+const listeners = { meta: [], player: [], ready: [], items: [], party: [],
+                    broadcast: {} };
 
 export const spy = {
   metadataWrites: [],        // every key passed to scene.setMetadata
   itemFieldWrites: new Set(), // every item field an update actually changed
   contextMenus: [],
+  broadcasts: [],
   uploads: [],
   pickerCalls: [],
   addCalls: 0,
@@ -167,6 +169,20 @@ const OBR = {
   contextMenu: {
     async create(m) { spy.contextMenus.push(m); },
     async remove() {},
+  },
+  /* The panel asks the background page whether the lamp glow is really
+   * being drawn, and listens for its answer. There IS no background page
+   * here -- it is a separate document with its own OBR connection -- so
+   * what this mock reproduces is a question nobody answers, which is also
+   * what happens in Owlbear when the page is still starting up. */
+  broadcast: {
+    async sendMessage(channel, data, opts) {
+      spy.broadcasts.push({ channel, data, destination: opts && opts.destination });
+    },
+    onMessage(channel, cb) {
+      (listeners.broadcast[channel] || (listeners.broadcast[channel] = [])).push(cb);
+      return () => {};
+    },
   },
   scene: {
     async isReady() { return store.ready; },

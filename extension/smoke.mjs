@@ -133,23 +133,40 @@ export function activeFloorSlot(layers) {
 export const ACTIVE_LAYER = "POINTER";
 
 /* What to delete and what to build, to leave exactly the shown floor's
- * walls in the scene. */
+ * walls and lamps in the scene.
+ *
+ * The LAMPS get the same treatment as the walls, and for a reason worth
+ * stating: a lamp is a vision source, so a lamp left behind lights a
+ * floor nobody is looking at. Switching it off per floor was not enough
+ * either -- under Dynamic Fog the marker also has to stop existing,
+ * because that extension reads its own walls and this one writes Smoke's,
+ * so an orphaned lamp lit the whole building straight through every wall.
+ * Delete and rebuild from the save format is the one approach that
+ * leaves nothing behind to misbehave.
+ */
 export function planWallPresence(cfg, items, { wallKey }) {
   const active = activeFloorSlot(cfg.layers);
   const remove = [];
-  let present = 0;
+  let walls = 0;
+  let lamps = 0;
   for (const it of items) {
     const stamp = it.metadata && it.metadata[wallKey];
-    if (!stamp || stamp.kind === "light") continue;
-    if (stamp.layer === active) present++;
-    else remove.push(it.id);
+    if (!stamp) continue;
+    if (stamp.layer !== active) { remove.push(it.id); continue; }
+    if (stamp.kind === "light") lamps++;
+    else walls++;
   }
   const layer = active === null ? null : cfg.layers[active];
   const geometry = layer && Array.isArray(layer.geometry) ? layer.geometry : [];
+  const lights = layer && Array.isArray(layer.lights) ? layer.lights : [];
   // Only build when the floor has none: rebuilding on every pass would
   // delete and recreate the same walls forever.
-  const build = present === 0 ? geometry : [];
-  return { remove, build, slot: active };
+  return {
+    remove,
+    build: walls === 0 ? geometry : [],
+    lights: lamps === 0 ? lights : [],
+    slot: active,
+  };
 }
 
 /* [x0,y0,x1,y1,...] back to points. */
@@ -179,6 +196,91 @@ export const geometryPoints = (g) => {
  * back except the switch itself.
  */
 export const SMOKE_VISION_KEY = `${SMOKE_NS}/hasVision`;
+/* The rest of the shape, every value a STRING -- "30", "360". Not a
+ * detail to normalise away: Smoke wrote them and Smoke parses them, and a
+ * number where it expects a string is a format we invented. */
+export const SMOKE_VISION_KEYS = {
+  range: `${SMOKE_NS}/visionRange`,
+  sourceRange: `${SMOKE_NS}/visionSourceRange`,
+  fallOff: `${SMOKE_NS}/visionFallOff`,
+  inAngle: `${SMOKE_NS}/visionInAngle`,
+  outAngle: `${SMOKE_NS}/visionOutAngle`,
+  dark: `${SMOKE_NS}/visionDark`,
+};
+/* The official Dynamic Fog extension's light, for a table running that
+ * instead. An invisible circle carrying this key is a light source. */
+export const FOG_LIGHT_KEY = "rodeo.owlbear.dynamic-fog/light";
+
+/* Whether each lamp should currently be EMITTING, and in whose format.
+ *
+ * Separated from building the lamp because it has to be changeable
+ * without rebuilding it. Emission is a switch in the panel, and a switch
+ * whose effect only arrives on the next floor change is not a switch --
+ * it reads as broken. So the marker carries only what it is (its reach,
+ * brightness and colour) and this decides, every pass, what it does.
+ *
+ * It is also the one place that knows a lamp must stop emitting when its
+ * floor is not the one being shown. The lamp is given its floor's height,
+ * so planTokenVision already treats it exactly like a mini standing
+ * there -- but only for Smoke. Dynamic Fog has no such switch, so for
+ * that format the key is removed outright.
+ */
+export function planLampEmission(cfg, items, { lightKey, wallKey, dpi,
+                                               feetPerCell = 5 }) {
+  const active = activeFloorSlot(cfg.layers);
+  const { emit } = cfg.lighting;
+  const wantSmoke = cfg.fogSystem === "smoke" || cfg.fogSystem === "both";
+  const wantFog = cfg.fogSystem === "fog" || cfg.fogSystem === "both";
+  const updates = [];
+
+  for (const it of items) {
+    const md = it.metadata;
+    if (!md || !md[lightKey]) continue;
+    const st = md[wallKey];
+    if (!st || st.kind !== "light") continue;
+
+    const on = emit && st.layer === active;
+    const spec = md[lightKey];
+    const set = {};
+    const unset = [];
+
+    if (on && wantSmoke) {
+      set[SMOKE_VISION_KEY] = true;
+      set[SMOKE_VISION_KEYS.range] =
+        String(Math.max(1, Math.round((spec.range || 1) * feetPerCell)));
+      set[SMOKE_VISION_KEYS.sourceRange] = "0";
+      set[SMOKE_VISION_KEYS.fallOff] = "0";
+      set[SMOKE_VISION_KEYS.inAngle] = "360";
+      set[SMOKE_VISION_KEYS.outAngle] = "360";
+      set[SMOKE_VISION_KEYS.dark] = "0";
+    } else {
+      unset.push(SMOKE_VISION_KEY, ...Object.values(SMOKE_VISION_KEYS));
+    }
+
+    if (on && wantFog) {
+      set[FOG_LIGHT_KEY] = {
+        attenuationRadius: Math.max(1, (spec.range || 1) * dpi),
+        sourceRadius: 0,
+        falloff: 0.5,
+        innerAngle: 360,
+        outerAngle: 360,
+        lightType: "SECONDARY",
+      };
+    } else {
+      unset.push(FOG_LIGHT_KEY);
+    }
+
+    /* Only report a lamp whose metadata would actually change. Every
+     * update is a scene write echoed to every client, and this runs on
+     * the item-change path -- reporting no-ops would make dragging one
+     * token rewrite every lamp in the building, forever. */
+    const stale = unset.some((k) => k in md)
+      || Object.entries(set).some(([k, v]) =>
+           JSON.stringify(md[k]) !== JSON.stringify(v));
+    if (stale) updates.push({ id: it.id, set, unset });
+  }
+  return updates;
+}
 /* Our own mark, so only vision THIS turned off is turned back on. A
  * token the GM gave no vision to must not acquire it by standing on the
  * right floor. */

@@ -54,9 +54,24 @@ test("every local reference carries the build id", () => {
   assert.doesNotMatch(read(out, "index.html"), /<script(?![^>]*\bsrc=)/,
                       "index.html must contain no inline script");
 
-  for (const dep of ["config.mjs", "visibility.mjs", "uvtt.mjs", "smoke.mjs", "parallax.mjs", "footprint.mjs"]) {
+  /* background.html is the other page Owlbear fetches through the
+   * manifest, so it is cached under a query-less URL exactly as
+   * index.html is and must stay just as plain. */
+  assert.doesNotMatch(read(out, "background.html"), /src="[^"]*\?v=/);
+  assert.match(read(out, "background.html"),
+               /<script type="module" src="background\.js"><\/script>/);
+
+  for (const dep of ["config.mjs", "visibility.mjs", "uvtt.mjs", "smoke.mjs",
+                     "parallax.mjs", "footprint.mjs", "lightfx.mjs"]) {
     assert.match(read(out, "main.js"),
       new RegExp(`from "\\./${dep.replace(".", "\\.")}\\?v=${id}"`), dep);
+  }
+  /* The background page's imports are stamped even though the page
+   * itself is not -- that is the half of it that ever went stale. */
+  for (const dep of ["config.mjs", "smoke.mjs", "lightfx.mjs"]) {
+    assert.match(read(out, "background.js"),
+      new RegExp(`from "\\./${dep.replace(".", "\\.")}\\?v=${id}"`),
+      `background.js -> ${dep}`);
   }
   // The context-menu embed is reached through a URL built at runtime, so
   // its literal has to be stamped too or it stays cacheable.
@@ -72,7 +87,8 @@ test("stamping changes nothing except the references", () => {
   const id = idOf(out);
   for (const f of ["main.js", "index.html", "height-menu.js",
                    "height-menu.html", "config.mjs", "visibility.mjs",
-                   "uvtt.mjs", "smoke.mjs", "parallax.mjs", "footprint.mjs"]) {
+                   "uvtt.mjs", "smoke.mjs", "parallax.mjs", "footprint.mjs",
+                   "lightfx.mjs", "background.js", "background.html"]) {
     const stripped = read(out, f).split(`?v=${id}`).join("")
       .replace(`const BUILD_ID = "${id}";`, 'const BUILD_ID = "dev";');
     assert.equal(stripped, readFileSync(join(ROOT, "extension", f), "utf8"),
@@ -102,7 +118,8 @@ test("tests and fixtures are never deployed", () => {
   for (const n of ["manifest.json", "index.html", "main.js", "style.css",
                    "icon.svg", "config.mjs", "visibility.mjs", "uvtt.mjs",
                    "smoke.mjs", "parallax.mjs", "footprint.mjs",
-                   "height-menu.html", "height-menu.js"]) {
+                   "height-menu.html", "height-menu.js",
+                   "lightfx.mjs", "background.js", "background.html"]) {
     assert.ok(names.includes(n), `${n} is missing from the build`);
   }
   rmSync(out, { recursive: true, force: true });
