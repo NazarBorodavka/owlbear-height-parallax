@@ -365,8 +365,8 @@ differently, and that is why the panel changes shape with the choice:
 | | Smoke & Spectre | Dynamic Fog |
 |---|---|---|
 | a wall is | a `CURVE` on `POINTER` with its flags | a native Owlbear fog shape (`PATH` on `FOG`) |
-| a door is | the same, with `isDoor` | a `LINE` carrying its door metadata |
-| a window is | the same, with `isWindow` | a door that is shut — it has no window |
+| a door is | the same, with `isDoor` | a wall that says where it opens |
+| a window is | the same, with `isWindow` | just a wall — it has no window, and a window does not open |
 | a lamp is | a vision source, because it has no lamps | one of its own lights, marked **secondary** |
 | who casts the lamp's shadows | us, in a shader | it does |
 | who decides a lamp is visible | us, in a shader | it does |
@@ -590,6 +590,41 @@ guaranteed zero is seven rays through twenty walls for nothing.
 Switching it off lights every lamp on the floor regardless. The panel
 distinguishes "nothing is lit" from "nothing is lit *yet*", because from
 the map those look identical.
+
+#### A Dynamic Fog door is part of a wall
+
+Worth writing down, because getting it wrong looked exactly like
+"windows do not block the light". Its door metadata, read off a scene
+scan, is
+
+```
+{ open, start: { index, distance }, end: { index, distance } }
+```
+
+— an index and a distance **along a path**. A door is a span cut out of
+a wall, carried by the wall itself. An earlier version put it on a
+standalone `LINE`, which has no geometry for `index: 0` to refer to, and
+a `LINE` is not a native fog shape so it was not a wall either. Dungeon
+Alchemist leaves a *gap* in the walls where a portal is, so the result
+was that in Dynamic Fog mode every door and every window was simply a
+hole.
+
+So a portal is a wall like any other. A door additionally carries the
+span, so Dynamic Fog draws its icon and lets it be opened; a window
+carries nothing extra, because a window is not openable and the honest
+translation of one is a piece of wall.
+
+#### Moving tokens through walls
+
+Smoke & Spectre enforces its walls against token movement and has a
+`passWallsGM` setting to let the GM through. **Dynamic Fog has no
+equivalent, because it never blocks movement at all** — it only computes
+vision and fog, so there is nothing to switch off and tokens drag freely
+through everything. If you want walls that stop tokens, that is a reason
+to stay on Smoke rather than a setting to find.
+
+Nothing in this extension can block movement either way: it never writes
+`item.position`.
 
 #### Windows
 

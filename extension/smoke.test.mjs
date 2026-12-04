@@ -371,6 +371,10 @@ test("under Dynamic Fog a lamp gets a light, marked secondary", () => {
   assert.equal(light.lightType, "SECONDARY");
   assert.equal(light.attenuationRadius, 600, "4 cells at dpi 150");
   assert.equal(light.outerAngle, 360);
+  /* Not a point light. Read off one Dynamic Fog's own panel made:
+   * sourceRadius 25 on a 162-unit grid, about a sixth of a cell. A flame
+   * with some size casts a soft-edged shadow rather than a stencil. */
+  assert.ok(light.sourceRadius > 0, JSON.stringify(light));
   // And NOT Smoke's vision, which would be a second light nobody asked for.
   assert.equal(u.set[SMOKE_VISION_KEY], undefined);
   assert.ok(u.unset.includes(SMOKE_VISION_KEY));

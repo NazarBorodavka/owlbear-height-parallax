@@ -1342,12 +1342,33 @@ check("its walls are the native fog shapes, which is what it reads",
       wallsInScene().some((w) => w.type === "PATH"
         && w.metadata[WALL_KEY].kind === "wall"),
       wallsInScene().map((w) => `${w.metadata[WALL_KEY].kind}:${w.type}`).join(","));
-check("and its doors carry its own door metadata",
-      wallsInScene().filter((w) => w.metadata[WALL_KEY].kind === "door")
-        .every((w) => Array.isArray(w.metadata["rodeo.owlbear.dynamic-fog/doors"])),
-      JSON.stringify(wallsInScene()
-        .filter((w) => w.metadata[WALL_KEY].kind === "door")
-        .map((w) => Object.keys(w.metadata))));
+/* A DOOR IS A WALL THAT SAYS WHERE IT OPENS, not an item of its own.
+ * Read off a scene scan: the metadata is { open, start: { index,
+ * distance }, end: { index, distance } } -- an index and a distance
+ * ALONG A PATH, so it belongs to the wall it cuts into. On a standalone
+ * LINE, which is what this used to build, `index: 0` referred to no
+ * geometry at all and a LINE is not a fog shape, so it was not a wall
+ * either. Dungeon Alchemist leaves a GAP where a portal is, so every
+ * door and window was simply a hole. */
+const doorsOf = (w) => w.metadata["rodeo.owlbear.dynamic-fog/doors"];
+const portals = () => wallsInScene()
+  .filter((w) => ["door", "window"].includes(w.metadata[WALL_KEY].kind));
+check("a portal is a wall, so the gap in the wall is filled",
+      portals().length > 0 && portals().every((w) => w.type === "PATH"
+        && w.layer === "FOG" && Array.isArray(w.commands)),
+      portals().map((w) => `${w.metadata[WALL_KEY].kind}:${w.type}`).join(","));
+check("and a door says where along itself it opens",
+      portals().filter((w) => w.metadata[WALL_KEY].kind === "door")
+        .every((w) => Array.isArray(doorsOf(w))
+          && doorsOf(w)[0].start.index === 0
+          && doorsOf(w)[0].end.distance > 0),
+      JSON.stringify(portals()
+        .filter((w) => w.metadata[WALL_KEY].kind === "door").map(doorsOf)));
+check("a window says nothing, because a window does not open",
+      portals().filter((w) => w.metadata[WALL_KEY].kind === "window")
+        .every((w) => doorsOf(w) === undefined),
+      JSON.stringify(portals()
+        .filter((w) => w.metadata[WALL_KEY].kind === "window").map(doorsOf)));
 check("no Smoke vision line is left behind",
       !wallsInScene().some((w) => w.metadata["com.battle-system.smoke/isVisionLine"]),
       "a wall in the unused format is as useless as one on the wrong floor");

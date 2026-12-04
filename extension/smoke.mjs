@@ -261,13 +261,25 @@ export function fogLightFor(spec, dpi, radiusMult = 1) {
   const cells = Number.isFinite(spec.range) && spec.range > 0 ? spec.range : 1;
   return {
     attenuationRadius: Math.max(1, cells * dpi * radiusMult),
-    sourceRadius: 0,
+    /* Not a point light. Read off a light Dynamic Fog's own panel made:
+     * sourceRadius 25 on a 162-unit grid, which is about a sixth of a
+     * cell. A flame with some size to it casts a soft-edged shadow
+     * instead of a stencil. */
+    sourceRadius: Math.max(1, dpi * 0.15),
     // Blurred rather than hard: a lamp with a crisp edge reads as a
     // painted circle, which is the same mistake the shader's falloff
     // made before it was smoothed.
     falloff: 0.5,
     innerAngle: 360,
     outerAngle: 360,
+    /* THE FIELD THAT MAKES THIS MODE WORTH HAVING. "A secondary light
+     * only effects fog that can be seen by a primary light" -- so the
+     * lamp waits for somebody with vision to see it, decided by the
+     * extension whose job it is.
+     *
+     * A token's own vision, as Dynamic Fog writes it, carries no
+     * lightType at all, so absent is primary and this has to be stated
+     * for a lamp. */
     lightType: "SECONDARY",
   };
 }

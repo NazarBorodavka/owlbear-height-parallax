@@ -26,8 +26,7 @@
  *     the kind of competition that work was trying to avoid.
  */
 import OBR, {
-  buildPath, buildLine, buildShape, buildCurve, buildImage, buildImageUpload,
-  Command,
+  buildPath, buildShape, buildCurve, buildImage, buildImageUpload, Command,
 } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import {
   CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, FOG_KEY, LIGHT_KEY,
@@ -353,9 +352,11 @@ async function rebuildFloor() {
       const points = geometryPoints(g);
       const blocking = g.blocks !== false;
       if (forFog) {
-        toAdd.push(g.kind === "door" || g.kind === "window"
-          ? fogDoorItem(points, g.kind, blocking, slot, f.label, stroke)
-          : fogWallItem(points, g.kind, slot, f.label, stroke));
+        /* Everything is a wall. A door is a wall that also says where it
+         * can be opened; a window is just a wall, because a window is not
+         * openable and Dynamic Fog has no window to map it onto. */
+        toAdd.push(fogWallItem(points, g.kind, slot, f.label, stroke,
+          g.kind === "door" ? { open: !blocking } : null));
       } else {
         toAdd.push(smokeVisionLine(points, g.kind, blocking, {
           layer: slot, source: f.label, kind: g.kind, for: "smoke",
@@ -2938,51 +2939,57 @@ const stampFor = (slot, source, kind, extra) =>
 const WALL_COLOUR = "#222222";
 const DOOR_COLOUR = "#ff6b3d";
 
-/* Dynamic Fog's walls are the NATIVE Owlbear fog shapes -- "walls are
+/* DYNAMIC FOG'S WALLS ARE THE NATIVE OWLBEAR FOG SHAPES -- "walls are
  * automatically created from the fog shapes of the native fog tools", in
- * its own words -- so a wall is a PATH on the FOG layer and there is no
- * namespaced flag to set. A door is a LINE there carrying its door
- * metadata. Built from the same stored geometry the Smoke vision lines
- * are, so switching systems rebuilds rather than re-imports. */
-const fogWallItem = (points, kind, slot, label, stroke) =>
-  buildPath()
+ * its own words. So a wall is a PATH on the FOG layer and there is no
+ * namespaced flag to set.
+ *
+ * AND SO IS A DOOR. This was wrong, and read off a scene scan to find
+ * out how: its door metadata is
+ *
+ *   { open, start: { index, distance }, end: { index, distance } }
+ *
+ * -- an index and a distance ALONG A PATH. A door is a span cut out of a
+ * wall, carried by the wall itself, not an item of its own. Putting it on
+ * a standalone LINE, which is what this did, gave it no geometry for
+ * `index: 0` to refer to; and a LINE is not a fog shape, so it was not a
+ * wall either. Dungeon Alchemist leaves a GAP in the walls where a portal
+ * is, so the result was that in Dynamic Fog mode every door and every
+ * window was simply a hole -- which is exactly the "windows do not block
+ * the light" that started this.
+ *
+ * So a portal is a wall like any other, and a DOOR additionally carries
+ * the span so Dynamic Fog shows its icon and lets it be opened. A WINDOW
+ * carries nothing extra: a window is not openable, and Dynamic Fog has
+ * no window of its own, so the honest translation is a piece of wall.
+ */
+const fogWallItem = (points, kind, slot, label, stroke, door = null) => {
+  const md = stampFor(slot, label, kind);
+  if (door) {
+    /* The span is the whole of segment 0, which is the whole portal:
+     * Dungeon Alchemist's portals are two points. `distance` is measured
+     * along that segment, so its end is the segment's length. */
+    const len = Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y);
+    md[FOG_DOORS_KEY] = [{
+      // A portal exported open is a door standing open, which is the
+      // same state Dynamic Fog puts one in when it is clicked.
+      open: door.open,
+      start: { index: 0, distance: 0 },
+      end: { index: 0, distance: len },
+    }];
+  }
+  return buildPath()
     .commands([
       [Command.MOVE, points[0].x, points[0].y],
       ...points.slice(1).map((p) => [Command.LINE, p.x, p.y]),
     ])
     .fillOpacity(0)
-    .strokeColor(WALL_COLOUR)
+    .strokeColor(door ? DOOR_COLOUR : WALL_COLOUR)
     .strokeOpacity(1)
     .strokeWidth(stroke)
     .layer("FOG")
-    .name(`${label} ${kind}`)
-    .metadata(stampFor(slot, label, kind))
-    .build();
-
-const fogDoorItem = (points, kind, blocking, slot, label, stroke) => {
-  const a = points[0];
-  const b = points[points.length - 1];
-  return buildLine()
-    .startPosition(a)
-    .endPosition(b)
-    .strokeColor(DOOR_COLOUR)
-    .strokeOpacity(1)
-    .strokeWidth(stroke)
-    .layer("FOG")
-    .name(`${label} ${kind}${blocking ? "" : " (open)"}`)
-    .metadata({
-      ...stampFor(slot, label, kind),
-      [FOG_DOORS_KEY]: [{
-        // A portal imported open is a door standing open, which is the
-        // same thing as one Dynamic Fog has been told to open. A WINDOW
-        // has no counterpart here -- Dynamic Fog has no window -- so it
-        // arrives as a door that is shut, which blocks sight and light
-        // exactly as a window should.
-        open: !blocking,
-        start: { index: 0, distance: 0 },
-        end: { index: 0, distance: Math.hypot(b.x - a.x, b.y - a.y) },
-      }],
-    })
+    .name(`${label} ${kind}${door && door.open ? " (open)" : ""}`)
+    .metadata(md)
     .build();
 };
 
