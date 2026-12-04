@@ -913,17 +913,36 @@ const fogPaths = () => [...mock.store.items.values()]
  * EXCEPT the building went dark. It is STATIC fog either way -- vision
  * does not clear it -- which is a limit of what fog items can express,
  * not of the shape. */
-const fogSwitch = () => {
+/* One choice of three, not a switch and a surprise: a map-wide fill
+ * under a building-shaped region would simply hide the region, so the
+ * scene's own fill has to move with this. */
+const fogFillSelect = () => {
   // Re-queried each time: the section re-renders on every change, so a
-  // node held across one is detached and clicking it does nothing.
+  // node held across one is detached and setting it does nothing.
   const fb = document.getElementById("fogBody");
-  const lab = fb && [...fb.querySelectorAll("label")]
-    .find((l) => /Cover the building/.test(l.textContent));
-  return lab && lab.querySelector("input");
+  return fb && [...fb.querySelectorAll("select")]
+    .find((sel) => [...sel.options].some((o) => o.value === "building"));
 };
-const fogFillBefore = mock.store.fogFilled;
-(await waitFor("the building-fog switch", fogSwitch)).click();
+const setFog = async (value) => {
+  const sel = await waitFor(`the fog choice (${value})`, fogFillSelect);
+  sel.value = value;
+  sel.dispatchEvent(new Event("change"));
+};
+check("fog is one choice of three",
+      [...(await waitFor("the fog choice", fogFillSelect)).options]
+        .map((o) => o.value).join(",") === "off,map,building");
+
+await setFog("map");
+await waitFor("the scene's own fog fill to come on",
+  () => mock.store.fogFilled === true);
+check("'the whole map' is the scene's own fill, which vision clears",
+      mock.store.fogFilled === true && fogPaths().length === 0,
+      `filled=${mock.store.fogFilled}, ${fogPaths().length} generated`);
+
+await setFog("building");
 await waitFor("the fog region to be generated", () => fogPaths().length > 0);
+check("and choosing the building turns that fill back off, or it would hide it",
+      mock.store.fogFilled === false, String(mock.store.fogFilled));
 const fp = fogPaths()[0];
 check("fog is generated as a plain path on the fog layer",
       fp.type === "PATH" && fp.layer === "FOG" && fp.name === "Fog Path",
@@ -932,24 +951,16 @@ check("it traces the building, one ring per enclosed area",
       fp.commands.filter((c) => c[0] === 0).length >= 1
       && fp.fillRule === "nonzero",
       `${fp.commands.filter((c) => c[0] === 0).length} rings, ${fp.fillRule}`);
-/* The GM's own fog fill is theirs. An earlier version turned it off,
- * which is what made the generated fog unrevealable. */
-check("and the scene's fog fill is left exactly as the GM set it",
-      mock.store.fogFilled === fogFillBefore, String(mock.store.fogFilled));
-
 const handDrawn = { ...mkItem("my-fog", "Fog Path", { layer: "FOG" }), type: "PATH" };
 mock.seedItem(handDrawn);
 await OBR.scene.items.updateItems([], () => {});
 await tick();
-(await waitFor("the switch again", () => {
-  const i = fogSwitch();
-  return i && i.checked ? i : null;
-})).click();
+await setFog("off");
 await waitFor("the generated region to be removed", () => fogPaths().length === 0);
+check("and 'none' leaves the scene's fill off too",
+      mock.store.fogFilled === false, String(mock.store.fogFilled));
 check("switching it off removes what it made and leaves hand-drawn fog alone",
       !!itemById("my-fog"), "hand-drawn fog must survive");
-check("and still has not touched the fog fill",
-      mock.store.fogFilled === fogFillBefore, String(mock.store.fogFilled));
 
 /* --- the fog colour follows the floor ------------------------------ */
 /* Owlbear's fog is a single colour -- FogStyle is {color, strokeWidth},
@@ -1342,31 +1353,25 @@ check("its walls are the native fog shapes, which is what it reads",
       wallsInScene().some((w) => w.type === "PATH"
         && w.metadata[WALL_KEY].kind === "wall"),
       wallsInScene().map((w) => `${w.metadata[WALL_KEY].kind}:${w.type}`).join(","));
-/* A DOOR IS A WALL THAT SAYS WHERE IT OPENS, not an item of its own.
- * Read off a scene scan: the metadata is { open, start: { index,
- * distance }, end: { index, distance } } -- an index and a distance
- * ALONG A PATH, so it belongs to the wall it cuts into. On a standalone
- * LINE, which is what this used to build, `index: 0` referred to no
- * geometry at all and a LINE is not a fog shape, so it was not a wall
- * either. Dungeon Alchemist leaves a GAP where a portal is, so every
- * door and window was simply a hole. */
+/* A PORTAL IS ITS OWN ITEM carrying the door span. This was briefly
+ * rewritten to put portals on the wall PATHs, reasoning from the
+ * metadata -- `start`/`end` are an index and a distance ALONG A PATH,
+ * which reads like a position inside a parent shape. The inference was
+ * wrong and the doors had been working all along: a LINE has one
+ * segment, so `index: 0` is the line itself. Dynamic Fog's own doors are
+ * separate items too -- "represented by a path showing the extent of the
+ * door as well as a door icon". */
 const doorsOf = (w) => w.metadata["rodeo.owlbear.dynamic-fog/doors"];
 const portals = () => wallsInScene()
   .filter((w) => ["door", "window"].includes(w.metadata[WALL_KEY].kind));
-check("a portal is a wall, so the gap in the wall is filled",
-      portals().length > 0 && portals().every((w) => w.type === "PATH"
-        && w.layer === "FOG" && Array.isArray(w.commands)),
-      portals().map((w) => `${w.metadata[WALL_KEY].kind}:${w.type}`).join(","));
-check("and a door says where along itself it opens",
-      portals().filter((w) => w.metadata[WALL_KEY].kind === "door")
-        .every((w) => Array.isArray(doorsOf(w))
-          && doorsOf(w)[0].start.index === 0
-          && doorsOf(w)[0].end.distance > 0),
-      JSON.stringify(portals()
-        .filter((w) => w.metadata[WALL_KEY].kind === "door").map(doorsOf)));
-check("a window says nothing, because a window does not open",
+check("a portal is its own item, carrying its span",
+      portals().length > 0 && portals().every((w) =>
+        Array.isArray(doorsOf(w)) && doorsOf(w)[0].start.index === 0
+        && doorsOf(w)[0].end.distance > 0),
+      JSON.stringify(portals().map(doorsOf)));
+check("a window is a door that is shut, since Dynamic Fog has no window",
       portals().filter((w) => w.metadata[WALL_KEY].kind === "window")
-        .every((w) => doorsOf(w) === undefined),
+        .every((w) => doorsOf(w)[0].open === false),
       JSON.stringify(portals()
         .filter((w) => w.metadata[WALL_KEY].kind === "window").map(doorsOf)));
 check("no Smoke vision line is left behind",

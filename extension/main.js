@@ -26,7 +26,8 @@
  *     the kind of competition that work was trying to avoid.
  */
 import OBR, {
-  buildPath, buildShape, buildCurve, buildImage, buildImageUpload, Command,
+  buildPath, buildLine, buildShape, buildCurve, buildImage, buildImageUpload,
+  Command,
 } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import {
   CONFIG_KEY, HEIGHT_KEY, MEMBER_KEY, WALL_KEY, FOG_KEY, LIGHT_KEY,
@@ -352,11 +353,9 @@ async function rebuildFloor() {
       const points = geometryPoints(g);
       const blocking = g.blocks !== false;
       if (forFog) {
-        /* Everything is a wall. A door is a wall that also says where it
-         * can be opened; a window is just a wall, because a window is not
-         * openable and Dynamic Fog has no window to map it onto. */
-        toAdd.push(fogWallItem(points, g.kind, slot, f.label, stroke,
-          g.kind === "door" ? { open: !blocking } : null));
+        toAdd.push(g.kind === "door" || g.kind === "window"
+          ? fogDoorItem(points, g.kind, blocking, slot, f.label, stroke)
+          : fogWallItem(points, g.kind, slot, f.label, stroke));
       } else {
         toAdd.push(smokeVisionLine(points, g.kind, blocking, {
           layer: slot, source: f.label, kind: g.kind, for: "smoke",
@@ -1073,9 +1072,21 @@ async function syncBuildingFog() {
   if (!mayWriteVisibility() || applyingFog) return;
   const mine = allItems.filter((it) => it.metadata && it.metadata[FOG_KEY]);
   const slot = activeFloorSlot(cfg.layers);
-  const want = !!cfg.buildingFog && slot !== null;
+  const want = cfg.fogFill === "building" && slot !== null;
   const already = mine.length
     && mine.every((it) => it.metadata[FOG_KEY].layer === slot);
+
+  /* The scene's own fog fill, which is the OTHER way to start a map
+   * under fog and the ordinary way to run a fog extension. Kept in step
+   * here rather than left to the GM, because the three settings are one
+   * choice: a map-wide fill under a building-shaped region would simply
+   * hide the region. */
+  try {
+    await OBR.scene.fog.setFilled(cfg.fogFill === "map");
+  } catch (e) {
+    setStatus(`Could not set the scene's fog fill: ${describeError(e)}`, "bad");
+  }
+
   if (!want && !mine.length) return;
   if (want && already) return;
 
@@ -1388,34 +1399,63 @@ function renderFog() {
     : "Every portal is imported as a door, whatever its state.";
   body.append(winNote);
 
+  /* HOW MUCH OF THE MAP STARTS UNDER FOG, as one choice rather than a
+   * switch and a surprise: a map-wide fill under a building-shaped
+   * region would simply hide the region, so the three cannot be set
+   * independently. */
   const bfRow = document.createElement("div");
   bfRow.className = "row";
-  bfRow.append(check("Cover the building with fog",
-    !!cfg.buildingFog, (v) => saveConfig((c) => { c.buildingFog = v; })));
+  const bfLab = document.createElement("label");
+  bfLab.textContent = "Fog";
+  const bfSel = document.createElement("select");
+  bfSel.className = "grow";
+  for (const [value, label] of [
+    ["off", "No fog to start with"],
+    ["map", "Fog the whole map"],
+    ["building", "Fog the building only, outdoors clear"],
+  ]) {
+    const o = document.createElement("option");
+    o.value = value; o.textContent = label;
+    o.selected = cfg.fogFill === value;
+    bfSel.append(o);
+  }
+  bfSel.addEventListener("change", () =>
+    saveConfig((c) => { c.fogFill = bfSel.value; }));
+  bfRow.append(bfLab, bfSel);
   body.append(bfRow);
 
   const bfNote = document.createElement("p");
   bfNote.className = "note";
-  bfNote.textContent = cfg.buildingFog
-    ? "On. The shape comes from the shown floor's own walls and follows it "
-      + "as you switch floors."
-    : "Off. When on, the shown floor's rooms are covered with fog and the "
-      + "outdoors is left clear, worked out from that floor's walls.";
+  bfNote.textContent = cfg.fogFill === "building"
+    ? "The shape is worked out from the shown floor's own walls and follows "
+      + "it as you switch floors. Doorways count as walls while it is being "
+      + "worked out, or the fill escapes through every one of them."
+    : cfg.fogFill === "map"
+      ? "The scene's own fog fill, which is the ordinary way to run a fog "
+        + "extension: everything starts hidden and is revealed as it is seen."
+      : "Nothing starts hidden. Draw fog with Owlbear's own fog tool, or "
+        + "choose one of the other two.";
   body.append(bfNote);
 
-  /* Said plainly because it is the thing the GM wanted and cannot have.
-   * A fog region is STATIC fog -- what the fog tool draws -- and vision
-   * does not clear it. Smoke's own fill IS cleared by vision, but it is
-   * all-or-nothing and cannot be shaped. There is no item available that
-   * is both shaped and revealable. */
-  const bfLimit = document.createElement("p");
-  bfLimit.className = "note warnText";
-  bfLimit.textContent = "Tokens do not reveal this. It is static fog, the "
-    + "kind the fog tool draws, and only the fog your fog extension fills "
-    + "the map with is cleared by vision - which covers everything and "
-    + "cannot be shaped. Use this to black out rooms deliberately, not as "
-    + "fog of war.";
-  body.append(bfLimit);
+  /* WHETHER A TOKEN CAN CLEAR IT is the one place the two extensions
+   * differ in what is POSSIBLE rather than in how it is spelled, so it
+   * is said plainly instead of being left to be discovered. */
+  if (cfg.fogFill !== "off") {
+    const bfLimit = document.createElement("p");
+    bfLimit.className = forFog ? "note" : "note warnText";
+    bfLimit.textContent = forFog
+      ? "Tokens will clear this as they explore. Dynamic Fog cuts fog that "
+        + "comes into view, a shaped region included - deriving walls from "
+        + "fog shapes is its own workflow."
+      : cfg.fogFill === "building"
+        ? "Tokens will NOT clear this under Smoke & Spectre: it only clears "
+          + "the fog it filled itself, which covers everything and cannot be "
+          + "shaped. Use it to black out rooms deliberately, not as fog of "
+          + "war - or switch to Dynamic Fog above, which can."
+        : "Smoke clears this as tokens explore, but it is all or nothing - "
+          + "it cannot be shaped to the building.";
+    body.append(bfLimit);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2939,57 +2979,63 @@ const stampFor = (slot, source, kind, extra) =>
 const WALL_COLOUR = "#222222";
 const DOOR_COLOUR = "#ff6b3d";
 
-/* DYNAMIC FOG'S WALLS ARE THE NATIVE OWLBEAR FOG SHAPES -- "walls are
+/* Dynamic Fog's walls are the NATIVE Owlbear fog shapes -- "walls are
  * automatically created from the fog shapes of the native fog tools", in
- * its own words. So a wall is a PATH on the FOG layer and there is no
- * namespaced flag to set.
- *
- * AND SO IS A DOOR. This was wrong, and read off a scene scan to find
- * out how: its door metadata is
- *
- *   { open, start: { index, distance }, end: { index, distance } }
- *
- * -- an index and a distance ALONG A PATH. A door is a span cut out of a
- * wall, carried by the wall itself, not an item of its own. Putting it on
- * a standalone LINE, which is what this did, gave it no geometry for
- * `index: 0` to refer to; and a LINE is not a fog shape, so it was not a
- * wall either. Dungeon Alchemist leaves a GAP in the walls where a portal
- * is, so the result was that in Dynamic Fog mode every door and every
- * window was simply a hole -- which is exactly the "windows do not block
- * the light" that started this.
- *
- * So a portal is a wall like any other, and a DOOR additionally carries
- * the span so Dynamic Fog shows its icon and lets it be opened. A WINDOW
- * carries nothing extra: a window is not openable, and Dynamic Fog has
- * no window of its own, so the honest translation is a piece of wall.
- */
-const fogWallItem = (points, kind, slot, label, stroke, door = null) => {
-  const md = stampFor(slot, label, kind);
-  if (door) {
-    /* The span is the whole of segment 0, which is the whole portal:
-     * Dungeon Alchemist's portals are two points. `distance` is measured
-     * along that segment, so its end is the segment's length. */
-    const len = Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y);
-    md[FOG_DOORS_KEY] = [{
-      // A portal exported open is a door standing open, which is the
-      // same state Dynamic Fog puts one in when it is clicked.
-      open: door.open,
-      start: { index: 0, distance: 0 },
-      end: { index: 0, distance: len },
-    }];
-  }
-  return buildPath()
+ * its own words -- so a wall is a PATH on the FOG layer and there is no
+ * namespaced flag to set. Built from the same stored geometry the Smoke
+ * vision lines are, so switching systems rebuilds rather than
+ * re-imports. */
+const fogWallItem = (points, kind, slot, label, stroke) =>
+  buildPath()
     .commands([
       [Command.MOVE, points[0].x, points[0].y],
       ...points.slice(1).map((p) => [Command.LINE, p.x, p.y]),
     ])
     .fillOpacity(0)
-    .strokeColor(door ? DOOR_COLOUR : WALL_COLOUR)
+    .strokeColor(WALL_COLOUR)
     .strokeOpacity(1)
     .strokeWidth(stroke)
     .layer("FOG")
-    .name(`${label} ${kind}${door && door.open ? " (open)" : ""}`)
-    .metadata(md)
+    .name(`${label} ${kind}`)
+    .metadata(stampFor(slot, label, kind))
+    .build();
+
+/* A PORTAL IS ITS OWN ITEM, carrying the door span.
+ *
+ * This was briefly rewritten to put portals on the wall PATHs instead,
+ * reasoning from the metadata: `start`/`end` are an index and a distance
+ * ALONG A PATH, which reads like a position inside a parent shape. That
+ * inference was wrong, and the doors had been working all along -- a
+ * LINE has one segment, so `index: 0` refers to the line itself and the
+ * distance runs along it. The format is self-contained.
+ *
+ * Which is also what Dynamic Fog's own doors look like: "once a door has
+ * been created it is represented by a path showing the extent of the
+ * door as well as a door icon showing the center". Separate items.
+ *
+ * A WINDOW is a door that is shut. Dynamic Fog has no window of its own,
+ * and a shut door blocks sight and light exactly as a window should. */
+const fogDoorItem = (points, kind, blocking, slot, label, stroke) => {
+  const a = points[0];
+  const b = points[points.length - 1];
+  return buildLine()
+    .startPosition(a)
+    .endPosition(b)
+    .strokeColor(DOOR_COLOUR)
+    .strokeOpacity(1)
+    .strokeWidth(stroke)
+    .layer("FOG")
+    .name(`${label} ${kind}${blocking ? "" : " (open)"}`)
+    .metadata({
+      ...stampFor(slot, label, kind),
+      [FOG_DOORS_KEY]: [{
+        // A portal exported open is a door standing open, which is the
+        // same state Dynamic Fog puts one in when it is clicked.
+        open: !blocking,
+        start: { index: 0, distance: 0 },
+        end: { index: 0, distance: Math.hypot(b.x - a.x, b.y - a.y) },
+      }],
+    })
     .build();
 };
 

@@ -311,17 +311,34 @@ flag. `FogStyle` is `{color, strokeWidth}` — **no texture, no image** —
 and there is no fog item type in the SDK at all. So "the fog looks like
 the roof" is not something an extension can ask Owlbear for.
 
-**Cover the building with fog** is a switch in *Fog & vision*. It covers
-the shown floor's rooms, leaves the outdoors clear, and follows the
-floor as you switch. Your fog fill setting is never touched.
+**Fog** is one choice of three in *Fog & vision* — no fog, the whole map,
+or the building only. It is one dropdown rather than a switch and a
+surprise, because a map-wide fill under a building-shaped region would
+simply hide the region: choosing the building turns the scene's own fill
+off, and choosing the map turns it on.
 
-**Tokens do not reveal it.** This is *static* fog — the kind the fog
-tool draws — and vision does not clear it. The only fog vision clears is
-the fog your fog extension fills the map with, and that covers
-everything and cannot be shaped. There is no item that is both shaped
-and revealable, so "rooms under fog of war, outdoors permanently clear"
-is not available. Use this to black out rooms deliberately, or leave it
-off.
+Whether a token can then *clear* a building-shaped region is the one
+place the two fog extensions differ in what is **possible** rather than
+in how it is spelled:
+
+* **Dynamic Fog** cuts fog that comes into view, a shaped region
+  included — deriving walls from fog shapes is its own documented
+  workflow. So "fog the building, leave the outdoors clear" is real fog
+  of war there.
+* **Smoke & Spectre** only clears the fog it filled itself, which covers
+  everything and cannot be shaped. A region drawn under Smoke stays put;
+  it is a way to black out rooms deliberately, not fog of war. The panel
+  says so rather than leaving it to be discovered.
+
+The building shape covers the shown floor's rooms, leaves the outdoors
+clear, and follows the floor as you switch.
+
+**"Tokens do not reveal it" used to be stated here flatly**, and it was
+only ever true of Smoke. The reasoning was that a shaped region is
+*static* fog and only an extension's own map-wide fill is revealable —
+which holds for Smoke and is exactly backwards for Dynamic Fog, whose
+walls come from fog shapes and which therefore cuts them as they come
+into view.
 
 A fog region is an ordinary `PATH` on the `FOG` layer with no metadata
 of its own — the same for Owlbear's fog and for Smoke, which is why this
@@ -365,8 +382,8 @@ differently, and that is why the panel changes shape with the choice:
 | | Smoke & Spectre | Dynamic Fog |
 |---|---|---|
 | a wall is | a `CURVE` on `POINTER` with its flags | a native Owlbear fog shape (`PATH` on `FOG`) |
-| a door is | the same, with `isDoor` | a wall that says where it opens |
-| a window is | the same, with `isWindow` | just a wall — it has no window, and a window does not open |
+| a door is | the same, with `isDoor` | its own item carrying the door span |
+| a window is | the same, with `isWindow` | a door that is shut — it has no window |
 | a lamp is | a vision source, because it has no lamps | one of its own lights, marked **secondary** |
 | who casts the lamp's shadows | us, in a shader | it does |
 | who decides a lamp is visible | us, in a shader | it does |
@@ -591,28 +608,24 @@ Switching it off lights every lamp on the floor regardless. The panel
 distinguishes "nothing is lit" from "nothing is lit *yet*", because from
 the map those look identical.
 
-#### A Dynamic Fog door is part of a wall
+#### A note on reading an undocumented format
 
-Worth writing down, because getting it wrong looked exactly like
-"windows do not block the light". Its door metadata, read off a scene
-scan, is
+Dynamic Fog's door metadata is
 
 ```
 { open, start: { index, distance }, end: { index, distance } }
 ```
 
-— an index and a distance **along a path**. A door is a span cut out of
-a wall, carried by the wall itself. An earlier version put it on a
-standalone `LINE`, which has no geometry for `index: 0` to refer to, and
-a `LINE` is not a native fog shape so it was not a wall either. Dungeon
-Alchemist leaves a *gap* in the walls where a portal is, so the result
-was that in Dynamic Fog mode every door and every window was simply a
-hole.
+An index and a distance *along a path*, which reads like a position
+inside some parent shape — so one version moved the doors onto the wall
+paths on that reasoning. The inference was wrong and the doors had been
+working all along: a `LINE` has one segment, so `index: 0` is the line
+itself and the format is self-contained. Which is also what Dynamic Fog's
+own doors look like — "represented by a path showing the extent of the
+door as well as a door icon" — separate items.
 
-So a portal is a wall like any other. A door additionally carries the
-span, so Dynamic Fog draws its icon and lets it be opened; a window
-carries nothing extra, because a window is not openable and the honest
-translation of one is a piece of wall.
+Worth recording because the reasoning was plausible and still wrong. The
+scene scan says what the keys *are*; it does not say what reads them.
 
 #### Moving tokens through walls
 

@@ -139,6 +139,7 @@ export const PROJECTOR_SOURCES = ["synced", "viewport", "manual"];
  * floor switch deleting and rebuilding twice as much.
  */
 export const FOG_SYSTEMS = ["smoke", "fog"];
+export const FOG_FILLS = ["off", "map", "building"];
 
 export function defaultLayer(i) {
   return {
@@ -201,7 +202,24 @@ export function defaultConfig() {
      * rooms are left under fog for tokens to explore. Regenerated
      * whenever the floor changes. The scene's own `filled` setting is
      * never touched. */
-    buildingFog: false,
+    /* HOW MUCH OF THE MAP STARTS UNDER FOG.
+     *
+     *   "off"       none of it, and the scene's own fill is left off.
+     *   "map"       all of it, through the scene's own fog fill, which
+     *               is the ordinary way to run a fog extension.
+     *   "building"  only the rooms. The shape is worked out from the
+     *               shown floor's own walls and follows it as floors are
+     *               switched, so the outdoors stays clear.
+     *
+     * Whether a token can then CLEAR it depends entirely on the fog
+     * extension, and this is the one place the two differ in what is
+     * possible rather than in how it is spelled. Dynamic Fog cuts fog
+     * that comes into view, including a region drawn like this -- it is
+     * its own documented workflow, since its walls come from fog shapes.
+     * Smoke only clears the fog IT filled, so a region drawn here stays
+     * put under Smoke and is a way to black out rooms deliberately
+     * rather than fog of war. */
+    fogFill: "off",
     fogSystem: "smoke",
     /* The lamps.
      *
@@ -410,7 +428,7 @@ export function normaliseConfig(raw) {
   const d = defaultConfig();
   if (!raw || typeof raw !== "object") return d;
   const { version, projector, layers, parallax,
-          windowsFromOpenPortals, buildingFog, lighting, fogSystem,
+          windowsFromOpenPortals, buildingFog, fogFill, lighting, fogSystem,
           ...rest } = raw;
   const p = (projector && typeof projector === "object") ? projector : {};
   const { source, useTrackerExtensionRect, manualRect, heightCm, cellMm,
@@ -440,7 +458,12 @@ export function normaliseConfig(raw) {
       ? version : SCHEMA_VERSION,
     parallax: bool(parallax, d.parallax),
     windowsFromOpenPortals: bool(windowsFromOpenPortals, d.windowsFromOpenPortals),
-    buildingFog: bool(buildingFog, d.buildingFog),
+    /* `buildingFog` was the boolean this replaces, and it meant exactly
+     * what "building" now means -- so a scene written by that build is
+     * read straight across rather than being reset to off. */
+    fogFill: FOG_FILLS.includes(fogFill) ? fogFill
+      : buildingFog === true ? "building"
+      : d.fogFill,
     /* "both" was a real value once and is no longer; a scene carrying it
      * lands on Smoke, which is what it was doing most of anyway. */
     fogSystem: FOG_SYSTEMS.includes(fogSystem) ? fogSystem : d.fogSystem,
